@@ -1,0 +1,9 @@
+apiVersion: v2
+name: gladys
+description: Gladys Assistant with the Gladys Kubernetes operator
+type: application
+version: 0.1.0
+appVersion: "5.3.8"
+home: https://gladysassistant.com
+sources:
+  - https://github.com/GladysAssistant/Gladys

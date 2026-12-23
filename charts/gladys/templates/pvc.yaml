@@ -1,0 +1,19 @@
+{{- if not .Values.gladys.persistence.existingClaim }}
+apiVersion: v1
+kind: PersistentVolumeClaim
+metadata:
+  name: {{ include "gladys.fullname" . }}
+  labels:
+    {{- include "gladys.labels" . | nindent 4 }}
+  annotations:
+    helm.sh/resource-policy: keep
+spec:
+  accessModes:
+    - {{ .Values.gladys.persistence.accessMode }}
+  {{- if .Values.gladys.persistence.storageClass }}
+  storageClassName: {{ .Values.gladys.persistence.storageClass | quote }}
+  {{- end }}
+  resources:
+    requests:
+      storage: {{ .Values.gladys.persistence.size }}
+{{- end }}

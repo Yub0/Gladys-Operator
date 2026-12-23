@@ -1,0 +1,29 @@
+Gladys is being installed in namespace {{ .Release.Namespace }}.
+
+Access Gladys locally:
+  kubectl -n {{ .Release.Namespace }} port-forward svc/{{ include "gladys.fullname" . }} 8080:{{ .Values.gladys.service.port }}
+  then open http://localhost:8080
+
+{{- if .Values.gladys.ingress.enabled }}
+
+Ingress enabled{{ if .Values.gladys.ingress.host }} for {{ .Values.gladys.ingress.host }}{{ end }}.
+{{- end }}
+
+Storage:
+  - The PVC {{ include "gladys.pvcName" . }} is kept on uninstall (helm.sh/resource-policy: keep).
+  - Multi-node clusters require a ReadWriteMany storage class and accessMode: ReadWriteMany.
+    The default ReadWriteOnce is only valid on single-node clusters.
+
+Networking:
+  - A CNI that enforces NetworkPolicy is required for integration isolation.
+  - integration.networkPolicy.enabled={{ .Values.integration.networkPolicy.enabled }};
+    set the cluster Pod and Service CIDRs (integration.networkPolicy.clusterPodCIDRs,
+    integration.networkPolicy.clusterServiceCIDRs) if they differ from the defaults.
+
+CRD upgrades:
+  - Helm does not upgrade CRDs in crds/. Apply them server-side before helm upgrade:
+    kubectl apply --server-side -f charts/gladys/crds/gladysassistant.com_gladysintegrations.yaml
+
+Operator:
+  - Image: {{ .Values.operator.image.repository }}:{{ .Values.operator.image.tag }}
+  - Replicas: {{ .Values.operator.replicas }}; leader election: {{ .Values.operator.leaderElection }}
