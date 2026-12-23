@@ -38,4 +38,4 @@ operator:
   leaderElection: true
 
 hooks:
-  kubectlImage: bitnami/kubectl:1.32.3
+  kubectlImage: registry.k8s.io/kubectl:v1.32.3

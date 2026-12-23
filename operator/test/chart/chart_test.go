@@ -499,26 +499,42 @@ func TestDefaultValues(t *testing.T) {
 		t.Errorf("hook job delete policy = %q", job.Annotations["helm.sh/hook-delete-policy"])
 	}
 	cleanup := job.Spec.Template.Spec.Containers[0]
-	if cleanup.Image != "bitnami/kubectl:1.32.3" {
+	if cleanup.Image != "registry.k8s.io/kubectl:v1.32.3" {
 		t.Errorf("hook job image = %q", cleanup.Image)
 	}
-	command := strings.Join(append(append([]string{}, cleanup.Command...), cleanup.Args...), " ")
-	for _, fragment := range []string{
-		"kubectl delete gladysintegrations.gladysassistant.com",
-		`-l gladysassistant.com/managed-by=gladys`,
+	hookPodSpec := job.Spec.Template.Spec
+	if hookPodSpec.SecurityContext == nil {
+		t.Fatal("hook pod securityContext missing")
+	}
+	if !boolValue(hookPodSpec.SecurityContext.RunAsNonRoot) {
+		t.Errorf("hook runAsNonRoot not true")
+	}
+	if hookPodSpec.SecurityContext.RunAsUser == nil || *hookPodSpec.SecurityContext.RunAsUser == 0 {
+		t.Errorf("hook runAsUser must be an explicit non-root uid, got %v", hookPodSpec.SecurityContext.RunAsUser)
+	}
+	if hookPodSpec.SecurityContext.RunAsGroup == nil || *hookPodSpec.SecurityContext.RunAsGroup == 0 {
+		t.Errorf("hook runAsGroup must be an explicit non-root gid, got %v", hookPodSpec.SecurityContext.RunAsGroup)
+	}
+	if len(cleanup.Command) != 1 || cleanup.Command[0] != "/bin/kubectl" {
+		t.Errorf("hook job command = %v, want [/bin/kubectl] (distroless image has no shell)", cleanup.Command)
+	}
+	wantArgs := []string{
+		"delete",
+		"gladysintegrations.gladysassistant.com",
+		"-n",
+		testChartNamespace,
+		"-l",
+		"gladysassistant.com/managed-by=gladys",
 		"--wait",
 		"--timeout=120s",
-		`-n "$NAMESPACE"`,
-	} {
-		if !strings.Contains(command, fragment) {
-			t.Errorf("hook job command %q missing %q", command, fragment)
-		}
 	}
+	if strings.Join(cleanup.Args, " ") != strings.Join(wantArgs, " ") {
+		t.Errorf("hook job args = %v, want %v", cleanup.Args, wantArgs)
+	}
+	command := strings.Join(append(append([]string{}, cleanup.Command...), cleanup.Args...), " ")
 	if strings.Contains(command, "persistentvolumeclaim") || strings.Contains(command, "pvc") {
 		t.Errorf("hook job must not touch the PVC: %q", command)
 	}
-	jobEnv := envMap(t, cleanup)
-	requireEnvFieldRef(t, jobEnv, "NAMESPACE", "metadata.namespace")
 	if job.Spec.Template.Spec.ServiceAccountName != "gladys-pre-delete-cleanup" {
 		t.Errorf("hook job serviceAccountName = %q", job.Spec.Template.Spec.ServiceAccountName)
 	}
