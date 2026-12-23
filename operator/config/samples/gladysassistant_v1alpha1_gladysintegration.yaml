@@ -1,0 +1,29 @@
+apiVersion: gladysassistant.com/v1alpha1
+kind: GladysIntegration
+metadata:
+  name: gladys-example
+  labels:
+    gladysassistant.com/managed-by: gladys
+  annotations:
+    gladysassistant.com/selector: example
+spec:
+  selector: example
+  image: ghcr.io/gladysassistant/example-integration@sha256:0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef
+  imagePullPolicy: IfNotPresent
+  env:
+    - name: LOG_LEVEL
+      value: info
+  timezone: Europe/Paris
+  hostApiUrl: http://gladys.gladys.svc.cluster.local:1443
+  auth:
+    secretName: gladys-example-token
+    key: token
+  resources:
+    memory: 256Mi
+    cpu: 500m
+  security:
+    readOnlyRootFilesystem: true
+  desiredState: Stopped
+  runToken: 0
+  storage:
+    subPath: external-integrations/example
