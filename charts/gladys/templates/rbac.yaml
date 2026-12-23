@@ -67,4 +67,4 @@ roleRef:
 subjects:
   - kind: ServiceAccount
     name: {{ include "gladys.fullname" . }}
-    namespace: {{ .Release.Namespace }}
+    namespace: {{ .Release.Namespace | quote }}

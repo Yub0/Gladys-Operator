@@ -3,7 +3,7 @@ kind: ServiceAccount
 metadata:
   name: {{ include "gladys.fullname" . }}-pre-delete-cleanup
   labels:
-    {{- include "gladys.labels" . | nindent 4 }}
+    {{- include "gladys.hookLabels" . | nindent 4 }}
   annotations:
     "helm.sh/hook": pre-delete
     "helm.sh/hook-weight": "0"
@@ -14,7 +14,7 @@ kind: Role
 metadata:
   name: {{ include "gladys.fullname" . }}-pre-delete-cleanup
   labels:
-    {{- include "gladys.labels" . | nindent 4 }}
+    {{- include "gladys.hookLabels" . | nindent 4 }}
   annotations:
     "helm.sh/hook": pre-delete
     "helm.sh/hook-weight": "0"
@@ -34,7 +34,7 @@ kind: RoleBinding
 metadata:
   name: {{ include "gladys.fullname" . }}-pre-delete-cleanup
   labels:
-    {{- include "gladys.labels" . | nindent 4 }}
+    {{- include "gladys.hookLabels" . | nindent 4 }}
   annotations:
     "helm.sh/hook": pre-delete
     "helm.sh/hook-weight": "0"
@@ -46,14 +46,14 @@ roleRef:
 subjects:
   - kind: ServiceAccount
     name: {{ include "gladys.fullname" . }}-pre-delete-cleanup
-    namespace: {{ .Release.Namespace }}
+    namespace: {{ .Release.Namespace | quote }}
 ---
 apiVersion: batch/v1
 kind: Job
 metadata:
   name: {{ include "gladys.fullname" . }}-pre-delete-cleanup
   labels:
-    {{- include "gladys.labels" . | nindent 4 }}
+    {{- include "gladys.hookLabels" . | nindent 4 }}
   annotations:
     "helm.sh/hook": pre-delete
     "helm.sh/hook-weight": "0"
@@ -63,7 +63,7 @@ spec:
   template:
     metadata:
       labels:
-        {{- include "gladys.labels" . | nindent 8 }}
+        {{- include "gladys.hookLabels" . | nindent 8 }}
     spec:
       serviceAccountName: {{ include "gladys.fullname" . }}-pre-delete-cleanup
       restartPolicy: Never

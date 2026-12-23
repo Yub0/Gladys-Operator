@@ -11,6 +11,14 @@ app.kubernetes.io/name: gladys
 app.kubernetes.io/instance: {{ .Release.Name }}
 {{- end -}}
 
+{{- define "gladys.hookLabels" -}}
+helm.sh/chart: {{ printf "%s-%s" .Chart.Name .Chart.Version | replace "+" "_" | trunc 63 | trimSuffix "-" }}
+app.kubernetes.io/name: gladys-pre-delete-cleanup
+app.kubernetes.io/instance: {{ .Release.Name }}
+app.kubernetes.io/version: {{ .Chart.AppVersion | quote }}
+app.kubernetes.io/managed-by: {{ .Release.Service }}
+{{- end -}}
+
 {{- define "gladys.labels" -}}
 helm.sh/chart: {{ printf "%s-%s" .Chart.Name .Chart.Version | replace "+" "_" | trunc 63 | trimSuffix "-" }}
 {{ include "gladys.selectorLabels" . }}
@@ -42,6 +50,6 @@ app.kubernetes.io/managed-by: {{ .Release.Service }}
 {{- if .Values.gladys.integrationHostApiUrl -}}
 {{- .Values.gladys.integrationHostApiUrl -}}
 {{- else -}}
-{{- printf "http://%s.%s.svc.cluster.local:%v" (include "gladys.fullname" .) .Release.Namespace .Values.gladys.service.port -}}
+{{- printf "http://%s.%s.svc.cluster.local:%v" (include "gladys.fullname" .) .Release.Namespace .Values.gladys.serverPort -}}
 {{- end -}}
 {{- end -}}

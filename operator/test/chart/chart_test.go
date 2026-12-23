@@ -522,6 +522,13 @@ func TestDefaultValues(t *testing.T) {
 	if job.Spec.Template.Spec.ServiceAccountName != "gladys-pre-delete-cleanup" {
 		t.Errorf("hook job serviceAccountName = %q", job.Spec.Template.Spec.ServiceAccountName)
 	}
+	hookPodLabels := job.Spec.Template.Labels
+	if hookPodLabels["app.kubernetes.io/name"] == "gladys" {
+		t.Errorf("hook job Pod must not use the Gladys Service selector labels: %v", hookPodLabels)
+	}
+	if hookPodLabels["app.kubernetes.io/name"] != "gladys-pre-delete-cleanup" || hookPodLabels["app.kubernetes.io/instance"] != testChartRelease {
+		t.Errorf("hook job Pod labels = %v", hookPodLabels)
+	}
 	hookRole := roleNamed(t, objects, "gladys-pre-delete-cleanup")
 	if hookRole.Annotations["helm.sh/hook"] != "pre-delete" {
 		t.Errorf("hook Role hook annotation = %q", hookRole.Annotations["helm.sh/hook"])
@@ -610,7 +617,7 @@ func TestCustomValuesAndNetworkPolicyDisabled(t *testing.T) {
 		"--set", "gladys.serverPort=1443",
 		"--set", "gladys.timezone=Europe/Paris",
 		"--set", "gladys.integrationHostApiUrl=http://gladys.internal.example",
-		"--set", "gladys.service.port=8080",
+		"--set", "gladys.service.port=1443",
 		"--set", "gladys.persistence.storageClass=fast",
 		"--set", "gladys.persistence.accessMode=ReadWriteMany",
 		"--set", "integration.networkPolicy.enabled=false",
@@ -633,7 +640,7 @@ func TestCustomValuesAndNetworkPolicyDisabled(t *testing.T) {
 	requireEnvValue(t, env, "GLADYS_INTEGRATION_HOST_API_URL", "http://gladys.internal.example")
 
 	service := serviceNamed(t, objects, "gladys")
-	if service.Spec.Ports[0].Port != 8080 || service.Spec.Ports[0].TargetPort.IntValue() != 1443 {
+	if service.Spec.Ports[0].Port != 1443 || service.Spec.Ports[0].TargetPort.IntValue() != 1443 {
 		t.Errorf("service ports = %+v", service.Spec.Ports)
 	}
 
@@ -665,6 +672,46 @@ func TestCustomValuesAndNetworkPolicyDisabled(t *testing.T) {
 	requireEnvValue(t, operatorEnv, "CLUSTER_POD_CIDRS", "10.0.0.0/8,172.16.0.0/12")
 	requireEnvValue(t, operatorEnv, "CLUSTER_SERVICE_CIDRS", "10.96.0.0/12")
 	requireEnvValue(t, operatorEnv, "NETWORK_POLICY_ENABLED", "false")
+}
+
+func TestMatchingCustomServerPort(t *testing.T) {
+	rendered := renderChart(t,
+		"--set", "gladys.serverPort=1443",
+		"--set", "gladys.service.port=1443",
+	)
+	objects := decodeObjects(t, rendered)
+	assertNoForbiddenRuntime(t, rendered, objects)
+
+	gladysDeployment := deploymentNamed(t, objects, "gladys")
+	container := gladysDeployment.Spec.Template.Spec.Containers[0]
+	if container.Ports[0].ContainerPort != 1443 {
+		t.Errorf("containerPort = %d, want 1443", container.Ports[0].ContainerPort)
+	}
+	env := envMap(t, container)
+	requireEnvValue(t, env, "SERVER_PORT", "1443")
+	requireEnvValue(t, env, "GLADYS_INTEGRATION_HOST_API_URL", "http://gladys.gladys.svc.cluster.local:1443")
+
+	service := serviceNamed(t, objects, "gladys")
+	if service.Spec.Ports[0].Port != 1443 || service.Spec.Ports[0].TargetPort.IntValue() != 1443 {
+		t.Errorf("service ports = %+v", service.Spec.Ports)
+	}
+
+	operatorEnv := envMap(t, deploymentNamed(t, objects, "gladys-operator").Spec.Template.Spec.Containers[0])
+	requireEnvValue(t, operatorEnv, "PVC_NAME", "gladys")
+	requireEnvValue(t, operatorEnv, "NETWORK_POLICY_ENABLED", "true")
+}
+
+func TestMismatchedServiceAndServerPortFails(t *testing.T) {
+	args := []string{"template", testChartRelease, chartPath(t), "--namespace", testChartNamespace, "--set", "gladys.serverPort=1443"}
+	out, err := runHelm(t, args...)
+	if err == nil {
+		t.Fatalf("helm template succeeded with mismatched service.port and serverPort")
+	}
+	for _, fragment := range []string{"gladys.service.port", "gladys.serverPort", "must equal"} {
+		if !strings.Contains(out, fragment) {
+			t.Errorf("error output missing %q:\n%s", fragment, out)
+		}
+	}
 }
 
 func TestInvalidSchemaValues(t *testing.T) {

@@ -106,7 +106,7 @@ roleRef:
 subjects:
   - kind: ServiceAccount
     name: {{ include "gladys.fullname" . }}-operator
-    namespace: {{ .Release.Namespace }}
+    namespace: {{ .Release.Namespace | quote }}
 ---
 apiVersion: rbac.authorization.k8s.io/v1
 kind: ClusterRole
@@ -137,4 +137,4 @@ roleRef:
 subjects:
   - kind: ServiceAccount
     name: {{ include "gladys.fullname" . }}-operator
-    namespace: {{ .Release.Namespace }}
+    namespace: {{ .Release.Namespace | quote }}

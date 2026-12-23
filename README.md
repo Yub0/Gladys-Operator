@@ -15,7 +15,9 @@ The chart deploys:
 - one Gladys Pod (`replicas: 1`, `strategy: Recreate`) with its Service,
   persistent volume claim and optional Ingress;
 - a two-replica leader-elected operator that reconciles `GladysIntegration`
-  resources in the release namespace into Pods, Secrets and NetworkPolicies;
+  resources in the release namespace into Pods and NetworkPolicies. The
+  integration JWT Secrets are created and rotated by Gladys; the operator only
+  reads them;
 - the `GladysIntegration` CRD from `charts/gladys/crds/`;
 - a `pre-delete` hook Job that deletes the CRs labelled
   `gladysassistant.com/managed-by=gladys` and waits for their removal. The PVC is
@@ -27,6 +29,19 @@ to expose Gladys through an Ingress. Set
 rendered in that case). Point `integration.networkPolicy.clusterPodCIDRs` and
 `integration.networkPolicy.clusterServiceCIDRs` at your cluster's CIDRs so the
 egress isolation NetworkPolicies exclude them.
+
+### Host API URL and port constraint
+
+Gladys writes `GLADYS_INTEGRATION_HOST_API_URL` into every CR's
+`spec.hostApiUrl`. Its default is
+`http://<service-name>.<namespace>.svc.cluster.local:<gladys.serverPort>`, and
+the operator opens the integration host-API NetworkPolicy on the Gladys Pod at
+the port from that URL — which must be the port the Gladys Pod listens on
+(`gladys.serverPort`). For this reason `gladys.service.port` must equal
+`gladys.serverPort`: the chart fails to render with an actionable message when
+they differ. Set both together (for example `--set gladys.serverPort=1443 --set
+gladys.service.port=1443`). `gladys.integrationHostApiUrl` overrides the URL
+only; it does not lift the port constraint.
 
 ## Requirements and limits (v1)
 

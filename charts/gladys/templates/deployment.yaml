@@ -1,3 +1,6 @@
+{{- if ne (int .Values.gladys.service.port) (int .Values.gladys.serverPort) }}
+{{- fail (printf "gladys.service.port (%v) must equal gladys.serverPort (%v): the Service exposes SERVER_PORT and the operator NetworkPolicy opens the Gladys Pod's SERVER_PORT for integration host API traffic; set both to the same port" .Values.gladys.service.port .Values.gladys.serverPort) }}
+{{- end }}
 apiVersion: apps/v1
 kind: Deployment
 metadata:
