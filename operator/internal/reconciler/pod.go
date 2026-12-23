@@ -54,9 +54,10 @@ func isAlphanumeric(c byte) bool {
 }
 
 type Config struct {
-	PVCName             string
-	ClusterPodCIDRs     []string
-	ClusterServiceCIDRs []string
+	PVCName              string
+	ClusterPodCIDRs      []string
+	ClusterServiceCIDRs  []string
+	NetworkPolicyEnabled bool
 }
 
 func IntegrationHash(selector string) string {

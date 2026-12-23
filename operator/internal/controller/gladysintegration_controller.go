@@ -55,6 +55,7 @@ type observedSpec struct {
 // +kubebuilder:rbac:groups="",resources=persistentvolumeclaims,verbs=get
 // +kubebuilder:rbac:groups="",resources=events,verbs=create;patch
 // +kubebuilder:rbac:groups=networking.k8s.io,resources=networkpolicies,verbs=get;list;watch;create;update;patch;delete
+// +kubebuilder:rbac:groups=coordination.k8s.io,resources=leases,verbs=get;list;watch;create;update;patch
 // +kubebuilder:rbac:groups="",resources=nodes,verbs=get;list;watch
 
 func (r *GladysIntegrationReconciler) Reconcile(ctx context.Context, req ctrl.Request) (ctrl.Result, error) {
@@ -223,6 +224,9 @@ func (r *GladysIntegrationReconciler) reconcileDelete(ctx context.Context, cr *g
 }
 
 func (r *GladysIntegrationReconciler) reconcileNetworkPolicies(ctx context.Context, cr *gladysv1alpha1.GladysIntegration) error {
+	if !r.Config.NetworkPolicyEnabled {
+		return nil
+	}
 	desiredPolicies := reconciler.BuildNetworkPolicies(cr, r.Config)
 	for i := range desiredPolicies {
 		desired := &desiredPolicies[i]

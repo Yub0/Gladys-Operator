@@ -26,6 +26,26 @@ func TestHostAPIPort(t *testing.T) {
 	}
 }
 
+func TestParseNetworkPolicyEnabled(t *testing.T) {
+	cases := []struct {
+		raw  string
+		want bool
+	}{
+		{"", true},
+		{"true", true},
+		{"TRUE", true},
+		{"1", true},
+		{"false", false},
+		{" False ", false},
+		{"FALSE", false},
+	}
+	for _, tc := range cases {
+		if got := ParseNetworkPolicyEnabled(tc.raw); got != tc.want {
+			t.Errorf("ParseNetworkPolicyEnabled(%q) = %v, want %v", tc.raw, got, tc.want)
+		}
+	}
+}
+
 func TestParseCIDRs(t *testing.T) {
 	got := ParseCIDRs(" 10.0.0.0/8 , ,172.16.0.0/12,")
 	if len(got) != 2 || got[0] != "10.0.0.0/8" || got[1] != "172.16.0.0/12" {

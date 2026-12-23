@@ -70,9 +70,10 @@ func main() {
 		APIReader: mgr.GetAPIReader(),
 		Scheme:    mgr.GetScheme(),
 		Config: reconciler.Config{
-			PVCName:             os.Getenv("PVC_NAME"),
-			ClusterPodCIDRs:     reconciler.ParseCIDRs(os.Getenv("CLUSTER_POD_CIDRS")),
-			ClusterServiceCIDRs: reconciler.ParseCIDRs(os.Getenv("CLUSTER_SERVICE_CIDRS")),
+			PVCName:              os.Getenv("PVC_NAME"),
+			ClusterPodCIDRs:      reconciler.ParseCIDRs(os.Getenv("CLUSTER_POD_CIDRS")),
+			ClusterServiceCIDRs:  reconciler.ParseCIDRs(os.Getenv("CLUSTER_SERVICE_CIDRS")),
+			NetworkPolicyEnabled: reconciler.ParseNetworkPolicyEnabled(os.Getenv("NETWORK_POLICY_ENABLED")),
 		},
 	}).SetupWithManager(mgr); err != nil {
 		setupLog.Error(err, "unable to create controller", "controller", "GladysIntegration")

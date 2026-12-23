@@ -21,6 +21,10 @@ const (
 	DnsNamespaceValue   = "kube-system"
 )
 
+func ParseNetworkPolicyEnabled(raw string) bool {
+	return !strings.EqualFold(strings.TrimSpace(raw), "false")
+}
+
 func ParseCIDRs(raw string) []string {
 	var cidrs []string
 	for _, part := range strings.Split(raw, ",") {

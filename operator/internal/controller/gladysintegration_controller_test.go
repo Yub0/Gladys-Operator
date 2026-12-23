@@ -71,9 +71,10 @@ func newTestReconciler(c client.Client, cfg reconciler.Config) *GladysIntegratio
 
 func defaultConfig() reconciler.Config {
 	return reconciler.Config{
-		PVCName:             testPVCName,
-		ClusterPodCIDRs:     []string{"10.244.0.0/16"},
-		ClusterServiceCIDRs: []string{"10.96.0.0/12"},
+		PVCName:              testPVCName,
+		ClusterPodCIDRs:      []string{"10.244.0.0/16"},
+		ClusterServiceCIDRs:  []string{"10.96.0.0/12"},
+		NetworkPolicyEnabled: true,
 	}
 }
 
@@ -554,7 +555,7 @@ func TestMissingSecretOrPVCReportsError(t *testing.T) {
 
 	t.Run("pvc name not configured", func(t *testing.T) {
 		c := newTestClient(t, testCR(), testSecret(), testPVC())
-		r := newTestReconciler(c, reconciler.Config{})
+		r := newTestReconciler(c, reconciler.Config{NetworkPolicyEnabled: true})
 		reconcileOnce(t, r)
 		cr := getCR(t, c)
 		if cr.Status.Phase != gladysv1alpha1.PhaseError || !strings.Contains(cr.Status.Message, "PVC_NAME") {
@@ -812,6 +813,35 @@ func TestNetworkPoliciesReconciledAndDeletedWithFinalizer(t *testing.T) {
 	}
 	if err := c.Get(context.Background(), types.NamespacedName{Namespace: testNamespace, Name: testSecretName}, &corev1.Secret{}); err != nil {
 		t.Fatalf("operator must never delete Secrets: %v", err)
+	}
+}
+
+func TestNetworkPoliciesSkippedWhenDisabled(t *testing.T) {
+	cr := testCR()
+	c := newTestClient(t, cr, testSecret(), testPVC())
+	enabled := defaultConfig()
+	existing := reconciler.BuildNetworkPolicies(cr, enabled)[0]
+	existing.Spec.Egress = existing.Spec.Egress[:1]
+	if err := c.Create(context.Background(), &existing); err != nil {
+		t.Fatalf("create pre-existing policy: %v", err)
+	}
+
+	cfg := defaultConfig()
+	cfg.NetworkPolicyEnabled = false
+	r := newTestReconciler(c, cfg)
+	reconcileOnce(t, r)
+
+	if len(listPods(t, c)) != 1 {
+		t.Fatalf("pods = %d, want 1", len(listPods(t, c)))
+	}
+	if len(listPolicies(t, c)) != 1 {
+		t.Fatalf("policies = %d, want only the pre-existing one", len(listPolicies(t, c)))
+	}
+	if got := getPolicy(t, c, existing.Name); len(got.Spec.Egress) != 1 {
+		t.Fatalf("pre-existing policy was reconciled while disabled: %d egress", len(got.Spec.Egress))
+	}
+	if cfg := getCR(t, c); cfg.Status.Phase != gladysv1alpha1.PhasePending {
+		t.Fatalf("status = %+v", cfg.Status)
 	}
 }
 
