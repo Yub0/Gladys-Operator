@@ -20,10 +20,16 @@ do not do in v1. The design contract lives in the Gladys repository at
   kubelet. Dev install from image labels is refused — a manifest is required.
 - **No application image garbage collection.** Gladys does not remove images on
   Kubernetes; image cleanup is left to kubelet/container runtime disk
-  management. Integration Secrets are still deleted with the CR.
-- **Read-only root filesystem.** Integration containers run non-root with a
-  read-only root filesystem; only `/data` (shared persistent storage) and a
-  bounded in-memory `/tmp` (64 MiB) are writable.
+  management. The operator finalizer only deletes Pods and NetworkPolicies when
+  a CR is deleted; the integration Secret is deleted by Gladys
+  (`removeContainer` on uninstall) or by superseded-secret cleanup on the next
+  boot.
+- **Read-only root filesystem and image-provided user.** Integration containers
+  get a read-only root filesystem; only `/data` (shared persistent storage) and
+  a bounded in-memory `/tmp` (64 MiB) are writable. The operator does not set
+  `runAsNonRoot` or `runAsUser` on integration Pods: running as a non-root user
+  is the integration image's responsibility (expected `USER node` / uid 1000;
+  Gladys chowns `/data` to 1000:1000).
 - **Internal Gladys services are Docker-only.** Services that need the Docker
   socket or host integration (for example node-red, matterbridge, zigbee2mqtt,
   embedded MQTT broker, system containers) are unavailable. Host reboot,
@@ -58,9 +64,11 @@ do not do in v1. The design contract lives in the Gladys repository at
 - **Helm uninstall keeps the PVC** (`helm.sh/resource-policy: keep`). It also
   runs the `pre-delete` hook deleting CRs labelled
   `gladysassistant.com/managed-by=gladys`; the integration Pods and
-  NetworkPolicies are removed by the operator finalizer. If a cluster cannot
-  pull the default `hooks.kubectlImage`, override it with a pullable kubectl
-  image (the e2e uses `bitnamilegacy/kubectl:1.32.3`).
+  NetworkPolicies are removed by the operator finalizer. The hook uses the
+  official distroless `registry.k8s.io/kubectl:v1.32.3` image with an explicit
+  non-root uid/gid 65532 and invokes `/bin/kubectl` directly (no shell). If a
+  cluster cannot pull the default `hooks.kubectlImage`, override it with a
+  pullable kubectl image compatible with a non-root, no-shell invocation.
 
 ## Lifecycle and recovery
 
@@ -88,6 +96,8 @@ do not do in v1. The design contract lives in the Gladys repository at
   recreated (so the next `startAll` can start it), and CRs whose selector is no
   longer installed are deleted as orphans. The Gladys PVC, which holds SQLite
   and `external-integrations/<selector>`, must be restored for data to survive.
-- **API uninstall removes CR, Pod, NetworkPolicies, Secret and `/data` folder**
-  for that integration; the Gladys PVC and the CRD itself remain. Reinstalling
-  starts with a fresh `/data` folder.
+- **API uninstall removes CR, Pod, NetworkPolicies and the `/data` folder** for
+  that integration; Gladys `removeContainer` also deletes the integration
+  Secret (the operator finalizer itself only deletes Pods and NetworkPolicies).
+  The Gladys PVC and the CRD itself remain. Reinstalling starts with a fresh
+  `/data` folder.

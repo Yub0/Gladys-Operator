@@ -11,9 +11,16 @@ RELEASE="${RELEASE:-gladys}"
 SERVER_PORT="${SERVER_PORT:-80}"
 
 GLADYS_SRC="${GLADYS_SRC:-}"
-GLADYS_IMAGE="${GLADYS_IMAGE:-gladys-e2e:local}"
-OPERATOR_IMAGE="${OPERATOR_IMAGE:-gladys-operator-e2e:local}"
-FIXTURE_IMAGE="${FIXTURE_IMAGE:-localhost:5001/gladys-e2e-fixture:1.0.0}"
+GLADYS_IMAGE="${GLADYS_IMAGE:-}"
+GLADYS_REPO="${GLADYS_REPO:-}"
+GLADYS_TAG="${GLADYS_TAG:-}"
+OPERATOR_IMAGE="${OPERATOR_IMAGE:-}"
+OPERATOR_REPO="${OPERATOR_REPO:-}"
+OPERATOR_TAG="${OPERATOR_TAG:-}"
+FIXTURE_IMAGE="${FIXTURE_IMAGE:-}"
+FIXTURE_REPO="${FIXTURE_REPO:-}"
+FIXTURE_TAG="${FIXTURE_TAG:-}"
+FIXTURE_PINNED_IMAGE=""
 FIXTURE_MANIFEST_PATH="${FIXTURE_MANIFEST_PATH:-$SCRIPT_DIR/fixtures/integration/manifest.json}"
 BUILD_IMAGES="${BUILD_IMAGES:-true}"
 
@@ -23,9 +30,69 @@ REGISTRY_PORT="${REGISTRY_PORT:-5001}"
 CALICO_MANIFEST_URL="${CALICO_MANIFEST_URL:-https://raw.githubusercontent.com/projectcalico/calico/v3.33.1/manifests/calico.yaml}"
 CALICO_MANIFEST_SHA256="${CALICO_MANIFEST_SHA256:-3368e62807b949438842e31f46c9b6df741731b4c755d0a622dd062b2cb20495}"
 
-HOOK_KUBECTL_IMAGE="${HOOK_KUBECTL_IMAGE:-bitnamilegacy/kubectl:1.32.3}"
 KEEP_CLUSTER="${KEEP_CLUSTER:-0}"
 E2E_LOG_DIR="${E2E_LOG_DIR:-}"
+
+split_image_ref() {
+  python3 - "$1" <<'PY'
+import sys
+
+ref = sys.argv[1]
+if '@' in ref:
+    ref = ref.split('@', 1)[0]
+last_slash = ref.rfind('/')
+last_colon = ref.rfind(':')
+if last_colon > last_slash:
+    print(ref[:last_colon])
+    print(ref[last_colon + 1:])
+else:
+    print(ref)
+    print('latest')
+PY
+}
+
+if [ -n "$GLADYS_IMAGE" ]; then
+  if [[ "$GLADYS_IMAGE" == *@* ]]; then
+    echo "GLADYS_IMAGE must be a repository:tag reference" >&2
+    exit 1
+  fi
+  read -r parsed_repo parsed_tag < <(split_image_ref "$GLADYS_IMAGE")
+  GLADYS_REPO="${GLADYS_REPO:-$parsed_repo}"
+  GLADYS_TAG="${GLADYS_TAG:-$parsed_tag}"
+else
+  GLADYS_REPO="${GLADYS_REPO:-gladys-e2e}"
+  GLADYS_TAG="${GLADYS_TAG:-local}"
+  GLADYS_IMAGE="${GLADYS_REPO}:${GLADYS_TAG}"
+fi
+
+if [ -n "$OPERATOR_IMAGE" ]; then
+  if [[ "$OPERATOR_IMAGE" == *@* ]]; then
+    echo "OPERATOR_IMAGE must be a repository:tag reference" >&2
+    exit 1
+  fi
+  read -r parsed_repo parsed_tag < <(split_image_ref "$OPERATOR_IMAGE")
+  OPERATOR_REPO="${OPERATOR_REPO:-$parsed_repo}"
+  OPERATOR_TAG="${OPERATOR_TAG:-$parsed_tag}"
+else
+  OPERATOR_REPO="${OPERATOR_REPO:-gladys-operator-e2e}"
+  OPERATOR_TAG="${OPERATOR_TAG:-local}"
+  OPERATOR_IMAGE="${OPERATOR_REPO}:${OPERATOR_TAG}"
+fi
+
+if [ -n "$FIXTURE_IMAGE" ] && [[ "$FIXTURE_IMAGE" == *@* ]]; then
+  FIXTURE_PINNED_IMAGE="$FIXTURE_IMAGE"
+  FIXTURE_REPO="${FIXTURE_REPO:-${FIXTURE_IMAGE%%@*}}"
+  FIXTURE_TAG="${FIXTURE_TAG:-1.0.0}"
+  FIXTURE_IMAGE="${FIXTURE_REPO}:${FIXTURE_TAG}"
+elif [ -n "$FIXTURE_IMAGE" ]; then
+  read -r parsed_repo parsed_tag < <(split_image_ref "$FIXTURE_IMAGE")
+  FIXTURE_REPO="${FIXTURE_REPO:-$parsed_repo}"
+  FIXTURE_TAG="${FIXTURE_TAG:-$parsed_tag}"
+else
+  FIXTURE_REPO="${FIXTURE_REPO:-localhost:5001/gladys-e2e-fixture}"
+  FIXTURE_TAG="${FIXTURE_TAG:-1.0.0}"
+  FIXTURE_IMAGE="${FIXTURE_REPO}:${FIXTURE_TAG}"
+fi
 
 if [[ "$RELEASE" == *gladys* ]]; then
   FULLNAME="$RELEASE"
@@ -36,6 +103,8 @@ PVC_NAME="${PVC_NAME:-$FULLNAME}"
 OPERATOR_DEPLOY="${FULLNAME}-operator"
 
 WORK_DIR="$(mktemp -d "${TMPDIR:-/tmp}/gladys-e2e.XXXXXX")"
+LOG_DIR="${E2E_LOG_DIR:-$WORK_DIR/logs}"
+mkdir -p "$LOG_DIR"
 CLUSTER_CREATED=0
 REGISTRY_CREATED=0
 CURRENT_STEP="initialization"
@@ -145,46 +214,50 @@ gladys_api() {
   local path="$2"
   local body="${3:-}"
   local token="${4:-}"
-  local body_b64
-  body_b64="$(printf '%s' "$body" | base64 | tr -d '\n')"
-  k exec -i -n "$NAMESPACE" "$GLADYS_POD" -- env \
-    REQ_METHOD="$method" \
-    REQ_PATH="$path" \
-    REQ_BODY_B64="$body_b64" \
-    REQ_TOKEN="$token" \
-    REQ_PORT="$SERVER_PORT" \
-    node - <<'NODE'
-const http = require('http');
+  local payload
+  payload="$(printf '%s\0%s\0%s\0%s\0%s' "$method" "$path" "$body" "$token" "$SERVER_PORT" | python3 -c '
+import json
+import sys
 
-const method = process.env.REQ_METHOD || 'GET';
-const path = process.env.REQ_PATH || '/';
-const body = process.env.REQ_BODY_B64 ? Buffer.from(process.env.REQ_BODY_B64, 'base64').toString('utf8') : '';
-const token = process.env.REQ_TOKEN || '';
+method, path, body, token, port = sys.stdin.read().split("\0")
+print(json.dumps({
+    "method": method,
+    "path": path,
+    "body": body,
+    "token": token,
+    "port": int(port),
+}))
+')"
+  printf '%s' "$payload" | k exec -i -n "$NAMESPACE" "$GLADYS_POD" -- node -e '
+const fs = require("fs");
+const http = require("http");
+
+const request = JSON.parse(fs.readFileSync(0, "utf8"));
 const headers = {};
-if (body) {
-  headers['Content-Type'] = 'application/json';
+if (request.body) {
+  headers["Content-Type"] = "application/json";
 }
-if (token) {
-  headers.Authorization = `Bearer ${token}`;
+if (request.token) {
+  headers.Authorization = `Bearer ${request.token}`;
 }
 
 const req = http.request(
   {
-    host: '127.0.0.1',
-    port: Number(process.env.REQ_PORT || '80'),
-    method,
-    path,
+    host: "127.0.0.1",
+    port: request.port,
+    method: request.method,
+    path: request.path,
     headers,
   },
   (res) => {
-    let data = '';
-    res.setEncoding('utf8');
-    res.on('data', (chunk) => {
+    let data = "";
+    res.setEncoding("utf8");
+    res.on("data", (chunk) => {
       data += chunk;
     });
-    res.on('end', () => {
+    res.on("end", () => {
       if (res.statusCode < 200 || res.statusCode >= 300) {
-        process.stderr.write(`HTTP ${res.statusCode} ${method} ${path}: ${data}\n`);
+        process.stderr.write(`HTTP ${res.statusCode} ${request.method} ${request.path}: ${data}\n`);
         process.exitCode = 1;
         return;
       }
@@ -192,15 +265,15 @@ const req = http.request(
     });
   },
 );
-req.on('error', (err) => {
-  process.stderr.write(`request error ${method} ${path}: ${err.message}\n`);
+req.on("error", (err) => {
+  process.stderr.write(`request error ${request.method} ${request.path}: ${err.message}\n`);
   process.exitCode = 1;
 });
-if (body) {
-  req.write(body);
+if (request.body) {
+  req.write(request.body);
 }
 req.end();
-NODE
+'
 }
 
 gladys_api_ready() {
@@ -489,12 +562,17 @@ else
 fi
 
 if [ "$BUILD_IMAGES" = "true" ]; then
+  if [ -n "$FIXTURE_PINNED_IMAGE" ]; then
+    fail "FIXTURE_IMAGE with @sha256 cannot be built; pass FIXTURE_REPO/FIXTURE_TAG or BUILD_IMAGES=false"
+    exit 1
+  fi
+
   step "Build operator image ${OPERATOR_IMAGE}"
-  docker build -t "$OPERATOR_IMAGE" -f "$REPO_ROOT/operator/Dockerfile" "$REPO_ROOT/operator" >/dev/null
+  docker build -t "$OPERATOR_IMAGE" -f "$REPO_ROOT/operator/Dockerfile" "$REPO_ROOT/operator" 2>&1 | tee "$LOG_DIR/docker-build-operator.log"
   ok "operator image built"
 
   step "Build fixture image ${FIXTURE_IMAGE}"
-  docker build -t "$FIXTURE_IMAGE" -f "$SCRIPT_DIR/fixtures/integration/Dockerfile" "$SCRIPT_DIR/fixtures/integration" >/dev/null
+  docker build -t "$FIXTURE_IMAGE" -f "$SCRIPT_DIR/fixtures/integration/Dockerfile" "$SCRIPT_DIR/fixtures/integration" 2>&1 | tee "$LOG_DIR/docker-build-fixture.log"
   ok "fixture image built"
 
   step "Build Gladys image ${GLADYS_IMAGE}"
@@ -502,29 +580,47 @@ if [ "$BUILD_IMAGES" = "true" ]; then
     fail "GLADYS_SRC must point to a Gladys checkout containing server/ when BUILD_IMAGES=true"
     exit 1
   fi
-  if [ ! -f "$GLADYS_SRC/static/index.html" ]; then
-    mkdir -p "$GLADYS_SRC/static"
-    printf '<!doctype html><html><body>Gladys e2e</body></html>\n' >"$GLADYS_SRC/static/index.html"
+  GLADYS_BUILD_DIR="$WORK_DIR/gladys-build"
+  mkdir -p "$GLADYS_BUILD_DIR"
+  tar -C "$GLADYS_SRC" \
+    --exclude='./.git' \
+    --exclude='./front' \
+    --exclude='./node_modules' \
+    --exclude='./server/node_modules' \
+    --exclude='./server/gladys-data' \
+    --exclude='./server/test' \
+    --exclude='*.db' \
+    -cf - . | tar -C "$GLADYS_BUILD_DIR" -xf -
+  if [ ! -f "$GLADYS_BUILD_DIR/static/index.html" ]; then
+    mkdir -p "$GLADYS_BUILD_DIR/static"
+    printf '<!doctype html><html><body>Gladys e2e</body></html>\n' >"$GLADYS_BUILD_DIR/static/index.html"
   fi
-  docker build -t "$GLADYS_IMAGE" -f "$GLADYS_SRC/docker/Dockerfile.buildx" "$GLADYS_SRC" >/dev/null
+  docker build -t "$GLADYS_IMAGE" -f "$GLADYS_BUILD_DIR/docker/Dockerfile.buildx" "$GLADYS_BUILD_DIR" 2>&1 | tee "$LOG_DIR/docker-build-gladys.log"
   ok "Gladys image built"
 else
   step "Use prebuilt images"
-  for image in "$OPERATOR_IMAGE" "$GLADYS_IMAGE" "$FIXTURE_IMAGE"; do
+  for image in "$OPERATOR_IMAGE" "$GLADYS_IMAGE"; do
     docker image inspect "$image" >/dev/null
   done
+  if [ -z "$FIXTURE_PINNED_IMAGE" ]; then
+    docker image inspect "$FIXTURE_IMAGE" >/dev/null
+  fi
   ok "prebuilt images found"
 fi
 
 step "Push fixture image and resolve pinned digest"
-docker push "$FIXTURE_IMAGE" >/dev/null
-FIXTURE_REPO_REF="${FIXTURE_IMAGE%:*}"
-PINNED_IMAGE="$(docker image inspect --format '{{range .RepoDigests}}{{println .}}{{end}}' "$FIXTURE_IMAGE" | grep -F "${FIXTURE_REPO_REF}@sha256:" | sed -n '1p')"
-if [ -z "$PINNED_IMAGE" ]; then
-  fail "unable to resolve the pushed digest of ${FIXTURE_IMAGE}"
-  exit 1
+if [ -n "$FIXTURE_PINNED_IMAGE" ]; then
+  PINNED_IMAGE="$FIXTURE_PINNED_IMAGE"
+  ok "using pinned fixture image ${PINNED_IMAGE}"
+else
+  docker push "$FIXTURE_IMAGE" 2>&1 | tee "$LOG_DIR/docker-push-fixture.log"
+  PINNED_IMAGE="$(docker image inspect --format '{{range .RepoDigests}}{{println .}}{{end}}' "$FIXTURE_IMAGE" | grep -F "${FIXTURE_REPO}@sha256:" | sed -n '1p')"
+  if [ -z "$PINNED_IMAGE" ]; then
+    fail "unable to resolve the pushed digest of ${FIXTURE_IMAGE} under ${FIXTURE_REPO}"
+    exit 1
+  fi
+  ok "fixture image pinned as ${PINNED_IMAGE}"
 fi
-ok "fixture image pinned as ${PINNED_IMAGE}"
 
 if kind get clusters 2>/dev/null | grep -x "$KIND_CLUSTER_NAME" >/dev/null; then
   fail "kind cluster \"${KIND_CLUSTER_NAME}\" already exists; delete it or use another KIND_CLUSTER_NAME"
@@ -568,10 +664,6 @@ k -n local-path-storage rollout status deployment/local-path-provisioner --timeo
 ok "Calico CNI ready, nodes Ready and cluster DNS/storage running"
 
 step "Install Gladys Helm chart"
-GLADYS_REPO="${GLADYS_IMAGE%:*}"
-GLADYS_TAG="${GLADYS_IMAGE##*:}"
-OPERATOR_REPO="${OPERATOR_IMAGE%:*}"
-OPERATOR_TAG="${OPERATOR_IMAGE##*:}"
 cat >"$WORK_DIR/values.yaml" <<EOF
 gladys:
   image:
@@ -597,8 +689,6 @@ integration:
       - 192.168.0.0/16
     clusterServiceCIDRs:
       - 10.96.0.0/12
-hooks:
-  kubectlImage: "${HOOK_KUBECTL_IMAGE}"
 EOF
 export HELM_KUBECONTEXT="kind-${KIND_CLUSTER_NAME}"
 helm install "$RELEASE" "$REPO_ROOT/charts/gladys" \

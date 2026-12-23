@@ -122,9 +122,13 @@ the Gladys REST/WebSocket API:
    check the pre-delete hook and kept PVC.
 
 Required tools: `docker`, `kind`, `kubectl`, `helm`, `python3`, `curl` and a
-Gladys checkout in `GLADYS_SRC` (used to build the Gladys image from its
-`docker/Dockerfile.buildx`). Override `KIND_CLUSTER_NAME`, `NAMESPACE`,
-`RELEASE`, `GLADYS_IMAGE`, `OPERATOR_IMAGE`, `FIXTURE_IMAGE`, `SERVER_PORT`,
-`HOOK_KUBECTL_IMAGE`, `BUILD_IMAGES` or `KEEP_CLUSTER=1` as needed. The same
-script runs in `.github/workflows/e2e.yaml` on pull requests touching
-`operator/`, `charts/`, `test/` or the workflow, and on `workflow_dispatch`.
+Gladys checkout in `GLADYS_SRC` (copied to a temp build context to build the
+Gladys image from its `docker/Dockerfile.buildx`, leaving the checkout
+untouched). Override `KIND_CLUSTER_NAME`, `NAMESPACE`, `RELEASE`,
+`GLADYS_REPO`/`GLADYS_TAG`, `OPERATOR_REPO`/`OPERATOR_TAG`,
+`FIXTURE_REPO`/`FIXTURE_TAG`, `SERVER_PORT`, `BUILD_IMAGES`, `E2E_LOG_DIR` or
+`KEEP_CLUSTER=1` as needed (`FIXTURE_IMAGE` also accepts a pinned
+`repo@sha256:...` with `BUILD_IMAGES=false`). The e2e uses the chart's shipped
+`hooks.kubectlImage` default. The same script runs in
+`.github/workflows/e2e.yaml` on pull requests touching `operator/`, `charts/`,
+`test/` or the workflow, and on `workflow_dispatch`.

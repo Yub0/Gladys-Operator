@@ -33,6 +33,7 @@ jobs:
         with:
           repository: ${{ vars.GLADYS_REPO || 'Yub0/Gladys' }}
           ref: ${{ vars.GLADYS_REF || 'feat/kubernetes-container-runtime' }}
+          token: ${{ secrets.GLADYS_REPO_TOKEN || github.token }}
           path: gladys-src
 
       - uses: azure/setup-helm@v5.1.0
