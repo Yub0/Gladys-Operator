@@ -447,12 +447,16 @@ raise SystemExit(0 if len(json.load(sys.stdin).get("items", [])) == 0 else 1)
 }
 
 assert_cr_contract() {
-  cr_json | python3 - "$SELECTOR" "$PINNED_IMAGE" "$SERVER_PORT" "$FULLNAME" "$NAMESPACE" <<'PY'
+  local payload status=0
+  payload="$(mktemp)"
+  cr_json >"$payload"
+  python3 - "$payload" "$SELECTOR" "$PINNED_IMAGE" "$SERVER_PORT" "$FULLNAME" "$NAMESPACE" <<'PY' || status=$?
 import json
 import sys
 
-selector, pinned_image, server_port, fullname, namespace = sys.argv[1:6]
-cr = json.load(sys.stdin)
+payload, selector, pinned_image, server_port, fullname, namespace = sys.argv[1:7]
+with open(payload, encoding="utf-8") as handle:
+    cr = json.load(handle)
 meta = cr["metadata"]
 spec = cr["spec"]
 assert meta["annotations"].get("gladysassistant.com/selector") == selector, meta.get("annotations")
@@ -465,6 +469,8 @@ expected_host = f"http://{fullname}.{namespace}.svc.cluster.local:{server_port}"
 assert spec["hostApiUrl"] == expected_host, (spec.get("hostApiUrl"), expected_host)
 print("CR contract ok")
 PY
+  rm -f "$payload"
+  return "$status"
 }
 
 gladys_data_folder_absent() {
@@ -475,12 +481,16 @@ gladys_data_folder_absent() {
 
 assert_pod_contract() {
   local pod="$1"
-  k -n "$NAMESPACE" get pod "$pod" -o json | python3 - "$HASH" "$SELECTOR" "$CR_NAME" <<'PY'
+  local payload status=0
+  payload="$(mktemp)"
+  k -n "$NAMESPACE" get pod "$pod" -o json >"$payload"
+  python3 - "$payload" "$HASH" "$SELECTOR" "$CR_NAME" <<'PY' || status=$?
 import json
 import sys
 
-hash_, selector, cr_name = sys.argv[1:4]
-pod = json.load(sys.stdin)
+payload, hash_, selector, cr_name = sys.argv[1:5]
+with open(payload, encoding="utf-8") as handle:
+    pod = json.load(handle)
 meta = pod["metadata"]
 labels = meta.get("labels", {})
 assert labels.get("gladysassistant.com/managed-by") == "gladys", labels
@@ -493,18 +503,23 @@ assert any(
 ), owners
 print("Pod contract ok")
 PY
+  rm -f "$payload"
+  return "$status"
 }
 
 assert_network_policies() {
   local np_integration="gladys-integration-${HASH}"
   local np_host_api="gladys-integration-${HASH}-host-api"
-  k -n "$NAMESPACE" get networkpolicy "$np_integration" "$np_host_api" -o json | python3 - \
-    "$np_integration" "$np_host_api" "$CR_NAME" "$SERVER_PORT" <<'PY'
+  local payload status=0
+  payload="$(mktemp)"
+  k -n "$NAMESPACE" get networkpolicy "$np_integration" "$np_host_api" -o json >"$payload"
+  python3 - "$payload" "$np_integration" "$np_host_api" "$CR_NAME" "$SERVER_PORT" <<'PY' || status=$?
 import json
 import sys
 
-np_integration, np_host_api, cr_name, server_port = sys.argv[1:5]
-doc = json.load(sys.stdin)
+payload, np_integration, np_host_api, cr_name, server_port = sys.argv[1:6]
+with open(payload, encoding="utf-8") as handle:
+    doc = json.load(handle)
 by_name = {item["metadata"]["name"]: item for item in doc.get("items", [])}
 for name in (np_integration, np_host_api):
     assert name in by_name, f"missing NetworkPolicy {name}"
@@ -539,6 +554,8 @@ ports = [
 assert int(server_port) in ports, ports
 print("NetworkPolicies ok")
 PY
+  rm -f "$payload"
+  return "$status"
 }
 
 # --- main ---
