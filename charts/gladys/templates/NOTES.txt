@@ -1,0 +1,35 @@
+Gladys is being installed in namespace {{ .Release.Namespace }}.
+
+Access Gladys locally:
+  kubectl -n {{ .Release.Namespace }} port-forward svc/{{ include "gladys.fullname" . }} 8080:{{ .Values.gladys.service.port }}
+  then open http://localhost:8080
+
+{{- if .Values.gladys.ingress.enabled }}
+
+Ingress enabled{{ if .Values.gladys.ingress.host }} for {{ .Values.gladys.ingress.host }}{{ end }}.
+{{- end }}
+
+Storage:
+  - The PVC {{ include "gladys.pvcName" . }} is kept on uninstall (helm.sh/resource-policy: keep).
+  - Multi-node clusters require a ReadWriteMany storage class and accessMode: ReadWriteMany.
+    The default ReadWriteOnce is only valid on single-node clusters.
+
+Networking:
+  - A CNI that enforces NetworkPolicy is required for integration isolation.
+  - integration.networkPolicy.enabled={{ .Values.integration.networkPolicy.enabled }};
+    set the cluster Pod and Service CIDRs (integration.networkPolicy.clusterPodCIDRs,
+    integration.networkPolicy.clusterServiceCIDRs) if they differ from the defaults.
+  - Integration host API URL:
+    GLADYS_INTEGRATION_HOST_API_URL={{ include "gladys.integrationHostApiUrl" . }}
+    The URL port must be the port the Gladys Pod listens on (gladys.serverPort),
+    because the operator opens the host-API NetworkPolicy on that Pod port.
+    gladys.service.port must equal gladys.serverPort (the chart rejects a mismatch).
+    Overriding gladys.integrationHostApiUrl changes the URL only, not this constraint.
+
+CRD upgrades:
+  - Helm does not upgrade CRDs in crds/. Apply them server-side before helm upgrade:
+    kubectl apply --server-side -f charts/gladys/crds/gladysassistant.com_gladysintegrations.yaml
+
+Operator:
+  - Image: {{ .Values.operator.image.repository }}:{{ .Values.operator.image.tag }}
+  - Replicas: {{ .Values.operator.replicas }}; leader election: {{ .Values.operator.leaderElection }}

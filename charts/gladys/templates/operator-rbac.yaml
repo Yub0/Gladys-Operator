@@ -1,0 +1,140 @@
+apiVersion: v1
+kind: ServiceAccount
+metadata:
+  name: {{ include "gladys.fullname" . }}-operator
+  labels:
+    {{- include "gladys.operatorLabels" . | nindent 4 }}
+---
+apiVersion: rbac.authorization.k8s.io/v1
+kind: Role
+metadata:
+  name: {{ include "gladys.fullname" . }}-operator
+  labels:
+    {{- include "gladys.operatorLabels" . | nindent 4 }}
+rules:
+  - apiGroups:
+      - gladysassistant.com
+    resources:
+      - gladysintegrations
+    verbs:
+      - get
+      - list
+      - watch
+      - create
+      - update
+      - patch
+      - delete
+  - apiGroups:
+      - gladysassistant.com
+    resources:
+      - gladysintegrations/status
+    verbs:
+      - get
+      - update
+      - patch
+  - apiGroups:
+      - gladysassistant.com
+    resources:
+      - gladysintegrations/finalizers
+    verbs:
+      - update
+  - apiGroups:
+      - ""
+    resources:
+      - pods
+    verbs:
+      - get
+      - list
+      - watch
+      - create
+      - update
+      - patch
+      - delete
+  - apiGroups:
+      - ""
+    resources:
+      - secrets
+    verbs:
+      - get
+  - apiGroups:
+      - ""
+    resources:
+      - persistentvolumeclaims
+    verbs:
+      - get
+  - apiGroups:
+      - ""
+    resources:
+      - events
+    verbs:
+      - create
+      - patch
+  - apiGroups:
+      - networking.k8s.io
+    resources:
+      - networkpolicies
+    verbs:
+      - get
+      - list
+      - watch
+      - create
+      - update
+      - patch
+      - delete
+  - apiGroups:
+      - coordination.k8s.io
+    resources:
+      - leases
+    verbs:
+      - get
+      - list
+      - watch
+      - create
+      - update
+      - patch
+---
+apiVersion: rbac.authorization.k8s.io/v1
+kind: RoleBinding
+metadata:
+  name: {{ include "gladys.fullname" . }}-operator
+  labels:
+    {{- include "gladys.operatorLabels" . | nindent 4 }}
+roleRef:
+  apiGroup: rbac.authorization.k8s.io
+  kind: Role
+  name: {{ include "gladys.fullname" . }}-operator
+subjects:
+  - kind: ServiceAccount
+    name: {{ include "gladys.fullname" . }}-operator
+    namespace: {{ .Release.Namespace | quote }}
+---
+apiVersion: rbac.authorization.k8s.io/v1
+kind: ClusterRole
+metadata:
+  name: {{ include "gladys.fullname" . }}-operator-node-reader
+  labels:
+    {{- include "gladys.operatorLabels" . | nindent 4 }}
+rules:
+  - apiGroups:
+      - ""
+    resources:
+      - nodes
+    verbs:
+      - get
+      - list
+      - watch
+---
+apiVersion: rbac.authorization.k8s.io/v1
+kind: ClusterRoleBinding
+metadata:
+  name: {{ include "gladys.fullname" . }}-operator-node-reader
+  labels:
+    {{- include "gladys.operatorLabels" . | nindent 4 }}
+roleRef:
+  apiGroup: rbac.authorization.k8s.io
+  kind: ClusterRole
+  name: {{ include "gladys.fullname" . }}-operator-node-reader
+subjects:
+  - kind: ServiceAccount
+    name: {{ include "gladys.fullname" . }}-operator
+    namespace: {{ .Release.Namespace | quote }}

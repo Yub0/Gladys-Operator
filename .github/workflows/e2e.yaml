@@ -1,0 +1,69 @@
+name: E2E
+
+on:
+  workflow_dispatch:
+  pull_request:
+    paths:
+      - ".github/workflows/e2e.yaml"
+      - "operator/**"
+      - "charts/**"
+      - "test/**"
+
+permissions:
+  contents: read
+
+concurrency:
+  group: e2e-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  kind:
+    runs-on: ubuntu-latest
+    timeout-minutes: 60
+    env:
+      KIND_VERSION: v0.30.0
+      HELM_VERSION: v3.22.2
+      KUBECTL_VERSION: v1.34.0
+    steps:
+      - name: Checkout operator repository
+        uses: actions/checkout@v7.0.1
+
+      - name: Checkout Gladys repository
+        uses: actions/checkout@v7.0.1
+        with:
+          repository: ${{ vars.GLADYS_REPO || 'Yub0/Gladys' }}
+          ref: ${{ vars.GLADYS_REF || 'feat/kubernetes-container-runtime' }}
+          token: ${{ secrets.GLADYS_REPO_TOKEN || github.token }}
+          path: gladys-src
+
+      - uses: azure/setup-helm@v5.1.0
+        with:
+          version: ${{ env.HELM_VERSION }}
+
+      - uses: azure/setup-kubectl@v5.2.0
+        with:
+          version: ${{ env.KUBECTL_VERSION }}
+
+      - name: Install kind
+        run: |
+          curl -fsSL "https://kind.sigs.k8s.io/dl/${KIND_VERSION}/kind-linux-amd64" -o /tmp/kind
+          chmod +x /tmp/kind
+          sudo mv /tmp/kind /usr/local/bin/kind
+          kind version
+
+      - name: Run kind lifecycle e2e
+        env:
+          KIND_CLUSTER_NAME: gladys-e2e
+          GLADYS_SRC: ${{ github.workspace }}/gladys-src
+          E2E_LOG_DIR: ${{ github.workspace }}/e2e-logs
+          BUILD_IMAGES: "true"
+        run: ./test/e2e/run.sh
+
+      - name: Upload e2e diagnostics
+        if: failure()
+        uses: actions/upload-artifact@v7.0.2
+        with:
+          name: e2e-diagnostics
+          path: e2e-logs
+          if-no-files-found: ignore
+          retention-days: 7

@@ -1,0 +1,67 @@
+{{- if ne (int .Values.gladys.service.port) (int .Values.gladys.serverPort) }}
+{{- fail (printf "gladys.service.port (%v) must equal gladys.serverPort (%v): the Service exposes SERVER_PORT and the operator NetworkPolicy opens the Gladys Pod's SERVER_PORT for integration host API traffic; set both to the same port" .Values.gladys.service.port .Values.gladys.serverPort) }}
+{{- end }}
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: {{ include "gladys.fullname" . }}
+  labels:
+    {{- include "gladys.labels" . | nindent 4 }}
+spec:
+  replicas: {{ .Values.gladys.replicas }}
+  strategy:
+    type: Recreate
+  selector:
+    matchLabels:
+      {{- include "gladys.selectorLabels" . | nindent 6 }}
+  template:
+    metadata:
+      labels:
+        {{- include "gladys.labels" . | nindent 8 }}
+    spec:
+      serviceAccountName: {{ include "gladys.fullname" . }}
+      securityContext:
+        runAsNonRoot: true
+        runAsUser: 1000
+        runAsGroup: 1000
+        seccompProfile:
+          type: RuntimeDefault
+      containers:
+        - name: gladys
+          image: "{{ .Values.gladys.image.repository }}:{{ .Values.gladys.image.tag }}"
+          imagePullPolicy: {{ .Values.gladys.image.pullPolicy }}
+          ports:
+            - name: http
+              containerPort: {{ .Values.gladys.serverPort }}
+              protocol: TCP
+          env:
+            - name: NODE_ENV
+              value: production
+            - name: SERVER_PORT
+              value: {{ .Values.gladys.serverPort | quote }}
+            - name: TZ
+              value: {{ .Values.gladys.timezone | quote }}
+            - name: SQLITE_FILE_PATH
+              value: /var/lib/gladysassistant/gladys-production.db
+            - name: GLADYS_INTEGRATION_HOST_API_URL
+              value: {{ include "gladys.integrationHostApiUrl" . | quote }}
+            - name: POD_NAME
+              valueFrom:
+                fieldRef:
+                  fieldPath: metadata.name
+            - name: POD_NAMESPACE
+              valueFrom:
+                fieldRef:
+                  fieldPath: metadata.namespace
+          securityContext:
+            allowPrivilegeEscalation: false
+            capabilities:
+              drop:
+                - ALL
+          volumeMounts:
+            - name: data
+              mountPath: /var/lib/gladysassistant
+      volumes:
+        - name: data
+          persistentVolumeClaim:
+            claimName: {{ include "gladys.pvcName" . }}

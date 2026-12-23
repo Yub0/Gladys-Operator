@@ -1,0 +1,65 @@
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: {{ include "gladys.fullname" . }}-operator
+  labels:
+    {{- include "gladys.operatorLabels" . | nindent 4 }}
+spec:
+  replicas: {{ .Values.operator.replicas }}
+  selector:
+    matchLabels:
+      {{- include "gladys.operatorSelectorLabels" . | nindent 6 }}
+  template:
+    metadata:
+      labels:
+        {{- include "gladys.operatorLabels" . | nindent 8 }}
+    spec:
+      serviceAccountName: {{ include "gladys.fullname" . }}-operator
+      securityContext:
+        runAsNonRoot: true
+        seccompProfile:
+          type: RuntimeDefault
+      containers:
+        - name: manager
+          image: "{{ .Values.operator.image.repository }}:{{ .Values.operator.image.tag }}"
+          imagePullPolicy: {{ .Values.operator.image.pullPolicy }}
+          args:
+            - --leader-elect={{ .Values.operator.leaderElection }}
+          env:
+            - name: WATCH_NAMESPACE
+              valueFrom:
+                fieldRef:
+                  fieldPath: metadata.namespace
+            - name: PVC_NAME
+              value: {{ include "gladys.pvcName" . | quote }}
+            - name: CLUSTER_POD_CIDRS
+              value: {{ join "," .Values.integration.networkPolicy.clusterPodCIDRs | quote }}
+            - name: CLUSTER_SERVICE_CIDRS
+              value: {{ join "," .Values.integration.networkPolicy.clusterServiceCIDRs | quote }}
+            - name: NETWORK_POLICY_ENABLED
+              value: {{ ternary "true" "false" .Values.integration.networkPolicy.enabled | quote }}
+          ports:
+            - name: healthz
+              containerPort: 8081
+              protocol: TCP
+          livenessProbe:
+            httpGet:
+              path: /healthz
+              port: healthz
+          readinessProbe:
+            httpGet:
+              path: /readyz
+              port: healthz
+          resources:
+            requests:
+              cpu: 10m
+              memory: 64Mi
+            limits:
+              cpu: 100m
+              memory: 128Mi
+          securityContext:
+            allowPrivilegeEscalation: false
+            readOnlyRootFilesystem: true
+            capabilities:
+              drop:
+                - ALL

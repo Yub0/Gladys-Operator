@@ -1,0 +1,11 @@
+{
+  "manifest_version": 1,
+  "type": "device",
+  "name": "E2E Fixture",
+  "description": {
+    "en": "Kubernetes end-to-end fixture integration."
+  },
+  "version": "1.0.0",
+  "docker_image": "localhost:5001/gladys-e2e-fixture:1.0.0",
+  "gladys_version": ">=4.0.0"
+}
