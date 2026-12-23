@@ -2,6 +2,7 @@ package controller
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"reflect"
 	"strconv"
@@ -32,14 +33,26 @@ const (
 
 type GladysIntegrationReconciler struct {
 	client.Client
-	Scheme *runtime.Scheme
-	Config reconciler.Config
+	APIReader client.Reader
+	Scheme    *runtime.Scheme
+	Config    reconciler.Config
+}
+
+var errStaleReconcile = errors.New("specification changed during reconcile")
+
+type observedSpec struct {
+	UID          types.UID
+	Generation   int64
+	RunToken     int64
+	DesiredState gladysv1alpha1.DesiredState
 }
 
 // +kubebuilder:rbac:groups=gladysassistant.com,resources=gladysintegrations,verbs=get;list;watch;create;update;patch;delete
 // +kubebuilder:rbac:groups=gladysassistant.com,resources=gladysintegrations/status,verbs=get;update;patch
 // +kubebuilder:rbac:groups=gladysassistant.com,resources=gladysintegrations/finalizers,verbs=update
 // +kubebuilder:rbac:groups="",resources=pods,verbs=get;list;watch;create;update;patch;delete
+// +kubebuilder:rbac:groups="",resources=secrets,verbs=get
+// +kubebuilder:rbac:groups="",resources=persistentvolumeclaims,verbs=get
 // +kubebuilder:rbac:groups="",resources=events,verbs=create;patch
 // +kubebuilder:rbac:groups=networking.k8s.io,resources=networkpolicies,verbs=get;list;watch;create;update;patch;delete
 // +kubebuilder:rbac:groups="",resources=nodes,verbs=get;list;watch
@@ -64,6 +77,13 @@ func (r *GladysIntegrationReconciler) Reconcile(ctx context.Context, req ctrl.Re
 		}
 	}
 
+	observed := observedSpec{
+		UID:          cr.UID,
+		Generation:   cr.Generation,
+		RunToken:     cr.Spec.RunToken,
+		DesiredState: cr.Spec.DesiredState,
+	}
+
 	if err := r.reconcileNetworkPolicies(ctx, cr); err != nil {
 		return ctrl.Result{}, err
 	}
@@ -74,7 +94,7 @@ func (r *GladysIntegrationReconciler) Reconcile(ctx context.Context, req ctrl.Re
 	}
 
 	deleted := false
-	currentToken := strconv.FormatInt(cr.Spec.RunToken, 10)
+	currentToken := strconv.FormatInt(observed.RunToken, 10)
 	for _, pod := range pods {
 		var stale bool
 		if cr.Spec.DesiredState == gladysv1alpha1.DesiredStateStopped {
@@ -142,9 +162,12 @@ func (r *GladysIntegrationReconciler) Reconcile(ctx context.Context, req ctrl.Re
 		}
 	}
 
-	if err := r.persistStatus(ctx, req.NamespacedName, func(latest *gladysv1alpha1.GladysIntegration) gladysv1alpha1.GladysIntegrationStatus {
-		return buildStatus(latest, currentPod, errorMessage)
+	if err := r.persistStatus(ctx, req.NamespacedName, observed, func(latest *gladysv1alpha1.GladysIntegration) gladysv1alpha1.GladysIntegrationStatus {
+		return buildStatus(latest, currentPod, errorMessage, observed.RunToken)
 	}); err != nil {
+		if errors.Is(err, errStaleReconcile) {
+			return ctrl.Result{Requeue: true}, nil
+		}
 		return ctrl.Result{}, err
 	}
 
@@ -234,16 +257,87 @@ func networkPolicyMatches(existing, desired *networkingv1.NetworkPolicy) bool {
 	if !reflect.DeepEqual(existing.OwnerReferences, desired.OwnerReferences) {
 		return false
 	}
-	if !reflect.DeepEqual(existing.Spec.PodSelector, desired.Spec.PodSelector) {
-		return false
+	return reflect.DeepEqual(
+		normalizeNetworkPolicySpec(existing.Spec),
+		normalizeNetworkPolicySpec(desired.Spec),
+	)
+}
+
+func normalizeNetworkPolicySpec(spec networkingv1.NetworkPolicySpec) networkingv1.NetworkPolicySpec {
+	normalized := networkingv1.NetworkPolicySpec{}
+	spec.DeepCopyInto(&normalized)
+	normalized.PodSelector = normalizeLabelSelector(normalized.PodSelector)
+	if len(normalized.Ingress) == 0 {
+		normalized.Ingress = nil
+	} else {
+		for i := range normalized.Ingress {
+			normalized.Ingress[i].From = normalizePeers(normalized.Ingress[i].From)
+			normalized.Ingress[i].Ports = normalizePorts(normalized.Ingress[i].Ports)
+		}
 	}
-	if !reflect.DeepEqual(existing.Spec.PolicyTypes, desired.Spec.PolicyTypes) {
-		return false
+	if len(normalized.Egress) == 0 {
+		normalized.Egress = nil
+	} else {
+		for i := range normalized.Egress {
+			normalized.Egress[i].To = normalizePeers(normalized.Egress[i].To)
+			normalized.Egress[i].Ports = normalizePorts(normalized.Egress[i].Ports)
+		}
 	}
-	if len(existing.Spec.Ingress) != len(desired.Spec.Ingress) {
-		return false
+	return normalized
+}
+
+func normalizeLabelSelector(selector metav1.LabelSelector) metav1.LabelSelector {
+	if len(selector.MatchLabels) == 0 {
+		selector.MatchLabels = nil
 	}
-	return reflect.DeepEqual(existing.Spec.Egress, desired.Spec.Egress)
+	if len(selector.MatchExpressions) == 0 {
+		selector.MatchExpressions = nil
+	}
+	return selector
+}
+
+func normalizePeers(peers []networkingv1.NetworkPolicyPeer) []networkingv1.NetworkPolicyPeer {
+	if len(peers) == 0 {
+		return nil
+	}
+	for i := range peers {
+		if peers[i].PodSelector != nil {
+			selector := normalizeLabelSelector(*peers[i].PodSelector)
+			peers[i].PodSelector = &selector
+		}
+		if peers[i].NamespaceSelector != nil {
+			selector := normalizeLabelSelector(*peers[i].NamespaceSelector)
+			peers[i].NamespaceSelector = &selector
+		}
+		if peers[i].IPBlock != nil {
+			block := *peers[i].IPBlock
+			if len(block.Except) == 0 {
+				block.Except = nil
+			}
+			peers[i].IPBlock = &block
+		}
+	}
+	return peers
+}
+
+func normalizePorts(ports []networkingv1.NetworkPolicyPort) []networkingv1.NetworkPolicyPort {
+	if len(ports) == 0 {
+		return nil
+	}
+	for i := range ports {
+		if ports[i].Protocol == nil || *ports[i].Protocol == "" {
+			protocol := corev1.ProtocolTCP
+			ports[i].Protocol = &protocol
+		}
+	}
+	return ports
+}
+
+func (r *GladysIntegrationReconciler) prerequisiteReader() client.Reader {
+	if r.APIReader != nil {
+		return r.APIReader
+	}
+	return r.Client
 }
 
 func (r *GladysIntegrationReconciler) validatePrerequisites(ctx context.Context, cr *gladysv1alpha1.GladysIntegration) (string, error) {
@@ -251,8 +345,9 @@ func (r *GladysIntegrationReconciler) validatePrerequisites(ctx context.Context,
 		return "PVC_NAME is not configured", nil
 	}
 
+	reader := r.prerequisiteReader()
 	secret := &corev1.Secret{}
-	err := r.Get(ctx, types.NamespacedName{Namespace: cr.Namespace, Name: cr.Spec.Auth.SecretName}, secret)
+	err := reader.Get(ctx, types.NamespacedName{Namespace: cr.Namespace, Name: cr.Spec.Auth.SecretName}, secret)
 	if apierrors.IsNotFound(err) {
 		return fmt.Sprintf("Secret %q not found", cr.Spec.Auth.SecretName), nil
 	}
@@ -264,7 +359,7 @@ func (r *GladysIntegrationReconciler) validatePrerequisites(ctx context.Context,
 	}
 
 	pvc := &corev1.PersistentVolumeClaim{}
-	err = r.Get(ctx, types.NamespacedName{Namespace: cr.Namespace, Name: r.Config.PVCName}, pvc)
+	err = reader.Get(ctx, types.NamespacedName{Namespace: cr.Namespace, Name: r.Config.PVCName}, pvc)
 	if apierrors.IsNotFound(err) {
 		return fmt.Sprintf("PersistentVolumeClaim %q not found", r.Config.PVCName), nil
 	}
@@ -304,11 +399,17 @@ func (r *GladysIntegrationReconciler) ownedNetworkPolicies(ctx context.Context, 
 	return owned, nil
 }
 
-func (r *GladysIntegrationReconciler) persistStatus(ctx context.Context, key types.NamespacedName, build func(*gladysv1alpha1.GladysIntegration) gladysv1alpha1.GladysIntegrationStatus) error {
+func (r *GladysIntegrationReconciler) persistStatus(ctx context.Context, key types.NamespacedName, observed observedSpec, build func(*gladysv1alpha1.GladysIntegration) gladysv1alpha1.GladysIntegrationStatus) error {
 	return retry.RetryOnConflict(retry.DefaultRetry, func() error {
 		latest := &gladysv1alpha1.GladysIntegration{}
 		if err := r.Get(ctx, key, latest); err != nil {
 			return err
+		}
+		if latest.UID != observed.UID ||
+			latest.Generation != observed.Generation ||
+			latest.Spec.RunToken != observed.RunToken ||
+			latest.Spec.DesiredState != observed.DesiredState {
+			return errStaleReconcile
 		}
 		newStatus := build(latest)
 		newStatus.ObservedGeneration = latest.Generation
@@ -320,12 +421,28 @@ func (r *GladysIntegrationReconciler) persistStatus(ctx context.Context, key typ
 	})
 }
 
-func buildStatus(cr *gladysv1alpha1.GladysIntegration, currentPod *corev1.Pod, errorMessage string) gladysv1alpha1.GladysIntegrationStatus {
+func podRunToken(pod *corev1.Pod, fallback int64) int64 {
+	if pod == nil {
+		return fallback
+	}
+	raw, ok := pod.Labels[reconciler.RunTokenLabel]
+	if !ok {
+		return fallback
+	}
+	parsed, err := strconv.ParseInt(raw, 10, 64)
+	if err != nil {
+		return fallback
+	}
+	return parsed
+}
+
+func buildStatus(cr *gladysv1alpha1.GladysIntegration, currentPod *corev1.Pod, errorMessage string, observedRunToken int64) gladysv1alpha1.GladysIntegrationStatus {
 	status := gladysv1alpha1.GladysIntegrationStatus{
 		ObservedGeneration: cr.Generation,
 		LastExit:           cr.Status.LastExit,
 	}
 	existingConditions := cr.Status.Conditions
+	runToken := podRunToken(currentPod, observedRunToken)
 
 	switch {
 	case errorMessage != "":
@@ -339,7 +456,7 @@ func buildStatus(cr *gladysv1alpha1.GladysIntegration, currentPod *corev1.Pod, e
 		status.Phase = gladysv1alpha1.PhaseStopped
 	case currentPod == nil:
 		status.Phase = gladysv1alpha1.PhaseExited
-		if cr.Status.Main.RunToken == cr.Spec.RunToken {
+		if cr.Status.Main.RunToken == observedRunToken {
 			status.Main = cr.Status.Main
 		}
 		setConditions(&status, existingConditions, cr.Generation,
@@ -349,7 +466,7 @@ func buildStatus(cr *gladysv1alpha1.GladysIntegration, currentPod *corev1.Pod, e
 	case currentPod.Status.Phase == corev1.PodRunning:
 		status.Phase = gladysv1alpha1.PhaseRunning
 		status.Main = gladysv1alpha1.MainStatus{
-			RunToken:  cr.Spec.RunToken,
+			RunToken:  runToken,
 			PodName:   currentPod.Name,
 			StartedAt: currentPod.Status.StartTime,
 		}
@@ -360,12 +477,12 @@ func buildStatus(cr *gladysv1alpha1.GladysIntegration, currentPod *corev1.Pod, e
 	case currentPod.Status.Phase == corev1.PodSucceeded || currentPod.Status.Phase == corev1.PodFailed:
 		status.Phase = gladysv1alpha1.PhaseExited
 		status.Main = gladysv1alpha1.MainStatus{
-			RunToken:  cr.Spec.RunToken,
+			RunToken:  runToken,
 			PodName:   currentPod.Name,
 			StartedAt: currentPod.Status.StartTime,
 		}
-		if cr.Status.LastExit == nil || cr.Status.LastExit.RunToken != cr.Spec.RunToken {
-			exit := exitInfoFromPod(currentPod, cr.Spec.RunToken)
+		if cr.Status.LastExit == nil || cr.Status.LastExit.RunToken != runToken {
+			exit := exitInfoFromPod(currentPod, runToken)
 			status.LastExit = &exit
 		}
 		reason := string(currentPod.Status.Phase)
@@ -379,7 +496,7 @@ func buildStatus(cr *gladysv1alpha1.GladysIntegration, currentPod *corev1.Pod, e
 	default:
 		status.Phase = gladysv1alpha1.PhasePending
 		status.Main = gladysv1alpha1.MainStatus{
-			RunToken:  cr.Spec.RunToken,
+			RunToken:  runToken,
 			PodName:   currentPod.Name,
 			StartedAt: currentPod.Status.StartTime,
 		}

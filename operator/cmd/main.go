@@ -66,8 +66,9 @@ func main() {
 	}
 
 	if err := (&controller.GladysIntegrationReconciler{
-		Client: mgr.GetClient(),
-		Scheme: mgr.GetScheme(),
+		Client:    mgr.GetClient(),
+		APIReader: mgr.GetAPIReader(),
+		Scheme:    mgr.GetScheme(),
 		Config: reconciler.Config{
 			PVCName:             os.Getenv("PVC_NAME"),
 			ClusterPodCIDRs:     reconciler.ParseCIDRs(os.Getenv("CLUSTER_POD_CIDRS")),

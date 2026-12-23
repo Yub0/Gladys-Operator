@@ -2,12 +2,15 @@ package controller
 
 import (
 	"context"
+	"os"
+	"path/filepath"
 	"strings"
 	"testing"
 	"time"
 
 	corev1 "k8s.io/api/core/v1"
 	networkingv1 "k8s.io/api/networking/v1"
+	rbacv1 "k8s.io/api/rbac/v1"
 	apierrors "k8s.io/apimachinery/pkg/api/errors"
 	"k8s.io/apimachinery/pkg/api/meta"
 	"k8s.io/apimachinery/pkg/api/resource"
@@ -20,6 +23,7 @@ import (
 	"sigs.k8s.io/controller-runtime/pkg/client"
 	"sigs.k8s.io/controller-runtime/pkg/client/fake"
 	"sigs.k8s.io/controller-runtime/pkg/client/interceptor"
+	"sigs.k8s.io/yaml"
 
 	gladysv1alpha1 "github.com/Yub0/Gladys-Operator/operator/api/v1alpha1"
 	"github.com/Yub0/Gladys-Operator/operator/internal/reconciler"
@@ -58,9 +62,10 @@ func newTestClient(t *testing.T, objs ...client.Object) client.Client {
 
 func newTestReconciler(c client.Client, cfg reconciler.Config) *GladysIntegrationReconciler {
 	return &GladysIntegrationReconciler{
-		Client: c,
-		Scheme: c.Scheme(),
-		Config: cfg,
+		Client:    c,
+		APIReader: c,
+		Scheme:    c.Scheme(),
+		Config:    cfg,
 	}
 }
 
@@ -713,34 +718,66 @@ func TestNetworkPoliciesReconciledAndDeletedWithFinalizer(t *testing.T) {
 	}
 
 	// Drift is repaired; repeated reconcile with no drift does not update.
-	policies = listPolicies(t, c)
-	resourceVersions := map[string]string{}
-	for _, policy := range policies {
-		resourceVersions[policy.Name] = policy.ResourceVersion
-	}
 	integration = byName[integrationName]
 	integration.Spec.Egress = integration.Spec.Egress[:1]
 	if err := c.Update(context.Background(), &integration); err != nil {
 		t.Fatalf("drift policy: %v", err)
 	}
 	reconcileOnce(t, r)
-	for _, policy := range listPolicies(t, c) {
-		if policy.Name == integrationName && len(policy.Spec.Egress) != 3 {
-			t.Fatalf("drifted policy not repaired: %d egress", len(policy.Spec.Egress))
-		}
+	integration = getPolicy(t, c, integrationName)
+	if len(integration.Spec.Egress) != 3 {
+		t.Fatalf("drifted integration policy not repaired: %d egress", len(integration.Spec.Egress))
 	}
-	rvAfterRepair := getPolicyRV(t, c, integrationName)
+	rvAfterRepair := integration.ResourceVersion
 	reconcileOnce(t, r)
 	if getPolicyRV(t, c, integrationName) != rvAfterRepair {
-		t.Errorf("policy churned on repeated reconcile")
+		t.Errorf("integration policy churned on repeated reconcile")
 	}
-	_ = resourceVersions
+
+	// Changing hostApiUrl updates both the integration egress port and the Gladys ingress port.
+	currentCR := getCR(t, c)
+	currentCR.Spec.HostAPIURL = "http://gladys.gladys.svc.cluster.local:1444"
+	if err := c.Update(context.Background(), currentCR); err != nil {
+		t.Fatalf("update CR host API URL: %v", err)
+	}
+	reconcileOnce(t, r)
+	integration = getPolicy(t, c, integrationName)
+	if port := integration.Spec.Egress[1].Ports[0].Port.IntVal; port != 1444 {
+		t.Fatalf("integration Gladys egress port = %d, want 1444", port)
+	}
+	hostAPI = getPolicy(t, c, hostAPIName)
+	if port := hostAPI.Spec.Ingress[0].Ports[0].Port.IntVal; port != 1444 {
+		t.Fatalf("host API ingress port = %d, want 1444", port)
+	}
+
+	// Server-defaulted fields (empty Protocol defaults to TCP, nil/empty slices) are semantically equal.
+	integration = getPolicy(t, c, integrationName)
+	integration.Spec.Ingress = nil
+	clearEgressPortProtocols(integration.Spec.Egress)
+	if err := c.Update(context.Background(), &integration); err != nil {
+		t.Fatalf("apply server defaults to integration policy: %v", err)
+	}
+	hostAPI = getPolicy(t, c, hostAPIName)
+	clearPortProtocols(hostAPI.Spec.Ingress)
+	if err := c.Update(context.Background(), &hostAPI); err != nil {
+		t.Fatalf("apply server defaults to host API policy: %v", err)
+	}
+	integrationRV := getPolicyRV(t, c, integrationName)
+	hostAPIRV := getPolicyRV(t, c, hostAPIName)
+	reconcileOnce(t, r)
+	if getPolicyRV(t, c, integrationName) != integrationRV || getPolicyRV(t, c, hostAPIName) != hostAPIRV {
+		t.Fatalf("server-defaulted policies triggered an update")
+	}
+	hostAPI = getPolicy(t, c, hostAPIName)
+	if hostAPI.Spec.Ingress[0].Ports[0].Protocol != nil {
+		t.Fatalf("server-defaulted policy was rewritten")
+	}
 
 	// Pod exists and has a finalizer; CR deletion must wait for Pod cleanup.
 	pod := getPod(t, c, "gladys-ext-demo-main-1")
 	pod.Finalizers = append(pod.Finalizers, "test.hold")
 	updatePod(t, c, pod)
-	currentCR := getCR(t, c)
+	currentCR = getCR(t, c)
 	if err := c.Delete(context.Background(), currentCR); err != nil {
 		t.Fatalf("delete CR: %v", err)
 	}
@@ -778,13 +815,36 @@ func TestNetworkPoliciesReconciledAndDeletedWithFinalizer(t *testing.T) {
 	}
 }
 
-func getPolicyRV(t *testing.T, c client.Client, name string) string {
+func getPolicy(t *testing.T, c client.Client, name string) networkingv1.NetworkPolicy {
 	t.Helper()
 	policy := &networkingv1.NetworkPolicy{}
 	if err := c.Get(context.Background(), types.NamespacedName{Namespace: testNamespace, Name: name}, policy); err != nil {
 		t.Fatalf("get policy %q: %v", name, err)
 	}
-	return policy.ResourceVersion
+	return *policy
+}
+
+func getPolicyRV(t *testing.T, c client.Client, name string) string {
+	t.Helper()
+	return getPolicy(t, c, name).ResourceVersion
+}
+
+func clearPortProtocols(rules []networkingv1.NetworkPolicyIngressRule) {
+	for i := range rules {
+		for j := range rules[i].Ports {
+			rules[i].Ports[j].Protocol = nil
+		}
+	}
+}
+
+func clearEgressPortProtocols(rules []networkingv1.NetworkPolicyEgressRule) {
+	for i := range rules {
+		for j := range rules[i].Ports {
+			if rules[i].Ports[j].Protocol != nil && *rules[i].Ports[j].Protocol == corev1.ProtocolTCP {
+				rules[i].Ports[j].Protocol = nil
+			}
+		}
+	}
 }
 
 func TestStatusUpdateRetriesOnConflict(t *testing.T) {
@@ -883,6 +943,209 @@ func TestSucceededPodFallbackExit(t *testing.T) {
 	if cr.Status.LastExit == nil || cr.Status.LastExit.ExitCode != 0 || cr.Status.LastExit.Reason != "Completed" ||
 		cr.Status.LastExit.FinishedAt != nil {
 		t.Fatalf("fallback lastExit = %+v", cr.Status.LastExit)
+	}
+}
+
+func TestPrerequisitesUseAPIReader(t *testing.T) {
+	t.Run("reads Secret and PVC through APIReader", func(t *testing.T) {
+		cached := newTestClient(t, testCR(), testSecret(), testPVC())
+		reader := newTestClient(t)
+		r := newTestReconciler(cached, defaultConfig())
+		r.APIReader = reader
+
+		reconcileOnce(t, r)
+		cr := getCR(t, cached)
+		if cr.Status.Phase != gladysv1alpha1.PhaseError || !strings.Contains(cr.Status.Message, "Secret") {
+			t.Fatalf("expected missing Secret from APIReader, status = %+v", cr.Status)
+		}
+		if len(listPods(t, cached)) != 0 {
+			t.Fatalf("pod created despite missing Secret in APIReader")
+		}
+
+		if err := reader.Create(context.Background(), testSecret()); err != nil {
+			t.Fatalf("create secret in reader: %v", err)
+		}
+		reconcileOnce(t, r)
+		cr = getCR(t, cached)
+		if cr.Status.Phase != gladysv1alpha1.PhaseError || !strings.Contains(cr.Status.Message, "PersistentVolumeClaim") {
+			t.Fatalf("expected missing PVC from APIReader, status = %+v", cr.Status)
+		}
+		if len(listPods(t, cached)) != 0 {
+			t.Fatalf("pod created despite missing PVC in APIReader")
+		}
+
+		if err := reader.Create(context.Background(), testPVC()); err != nil {
+			t.Fatalf("create pvc in reader: %v", err)
+		}
+		reconcileOnce(t, r)
+		cr = getCR(t, cached)
+		if cr.Status.Phase != gladysv1alpha1.PhasePending || len(listPods(t, cached)) != 1 {
+			t.Fatalf("status after prerequisites available = %+v pods=%d", cr.Status, len(listPods(t, cached)))
+		}
+	})
+
+	t.Run("falls back to Client when APIReader is nil", func(t *testing.T) {
+		c := newTestClient(t, testCR(), testSecret(), testPVC())
+		r := newTestReconciler(c, defaultConfig())
+		r.APIReader = nil
+		reconcileOnce(t, r)
+		cr := getCR(t, c)
+		if cr.Status.Phase != gladysv1alpha1.PhasePending || len(listPods(t, c)) != 1 {
+			t.Fatalf("fallback status = %+v", cr.Status)
+		}
+	})
+}
+
+func TestRBACManifestGrantsPrerequisiteReads(t *testing.T) {
+	raw, err := os.ReadFile(filepath.Join("..", "..", "config", "rbac", "role.yaml"))
+	if err != nil {
+		t.Fatalf("read RBAC role manifest: %v", err)
+	}
+	role := rbacv1.Role{}
+	if err := yaml.Unmarshal(raw, &role); err != nil {
+		t.Fatalf("decode RBAC role manifest: %v", err)
+	}
+	required := map[string]bool{
+		"secrets":                false,
+		"persistentvolumeclaims": false,
+	}
+	for _, rule := range role.Rules {
+		for _, resource := range rule.Resources {
+			if _, ok := required[resource]; !ok {
+				continue
+			}
+			hasCoreGroup := false
+			for _, group := range rule.APIGroups {
+				if group == "" {
+					hasCoreGroup = true
+				}
+			}
+			if !hasCoreGroup {
+				t.Errorf("RBAC rule for %s does not target the core API group: %+v", resource, rule)
+			}
+			if len(rule.Verbs) != 1 || rule.Verbs[0] != "get" {
+				t.Errorf("RBAC rule for %s must grant read-only get, got %v", resource, rule.Verbs)
+			}
+			required[resource] = true
+		}
+	}
+	for resource, found := range required {
+		if !found {
+			t.Errorf("RBAC role %q is missing a rule for %s", role.Name, resource)
+		}
+	}
+
+	source, err := os.ReadFile("gladysintegration_controller.go")
+	if err != nil {
+		t.Fatalf("read controller source: %v", err)
+	}
+	for _, marker := range []string{
+		`+kubebuilder:rbac:groups="",resources=secrets,verbs=get`,
+		`+kubebuilder:rbac:groups="",resources=persistentvolumeclaims,verbs=get`,
+	} {
+		if !strings.Contains(string(source), marker) {
+			t.Errorf("controller source is missing RBAC marker %q", marker)
+		}
+	}
+}
+
+func TestConcurrentRunTokenIncrementDoesNotPublishWrongLastExit(t *testing.T) {
+	s := newTestScheme(t)
+	mutateOnList := false
+	mutated := false
+	c := fake.NewClientBuilder().
+		WithScheme(s).
+		WithStatusSubresource(&gladysv1alpha1.GladysIntegration{}).
+		WithObjects(testCR(), testSecret(), testPVC()).
+		WithInterceptorFuncs(interceptor.Funcs{
+			List: func(ctx context.Context, underlying client.WithWatch, list client.ObjectList, opts ...client.ListOption) error {
+				if mutateOnList && !mutated {
+					if _, ok := list.(*corev1.PodList); ok {
+						mutated = true
+						latest := &gladysv1alpha1.GladysIntegration{}
+						if err := underlying.Get(ctx, request().NamespacedName, latest); err != nil {
+							return err
+						}
+						latest.Spec.RunToken = 2
+						latest.Generation++
+						if err := underlying.Update(ctx, latest); err != nil {
+							return err
+						}
+					}
+				}
+				return underlying.List(ctx, list, opts...)
+			},
+		}).
+		Build()
+	cl := client.Client(c)
+	r := newTestReconciler(cl, defaultConfig())
+	reconcileOnce(t, r)
+
+	pod := getPod(t, cl, "gladys-ext-demo-main-1")
+	pod.Status.Phase = corev1.PodFailed
+	pod.Status.ContainerStatuses = []corev1.ContainerStatus{
+		{
+			Name: "main",
+			State: corev1.ContainerState{
+				Terminated: &corev1.ContainerStateTerminated{ExitCode: 1, Reason: "Error"},
+			},
+		},
+	}
+	updatePodStatus(t, cl, pod)
+
+	mutateOnList = true
+	result, err := r.Reconcile(context.Background(), request())
+	if err != nil {
+		t.Fatalf("Reconcile error during concurrent spec change: %v", err)
+	}
+	if !result.Requeue {
+		t.Fatalf("expected requeue on concurrent spec change, got %+v", result)
+	}
+	cr := getCR(t, cl)
+	if cr.Spec.RunToken != 2 {
+		t.Fatalf("spec run token was not incremented: %d", cr.Spec.RunToken)
+	}
+	if cr.Status.LastExit != nil {
+		t.Fatalf("stale reconcile persisted wrong lastExit: %+v", cr.Status.LastExit)
+	}
+	if cr.Status.Main.RunToken != 1 || cr.Status.Main.PodName != "gladys-ext-demo-main-1" {
+		t.Fatalf("inconsistent main status after stale reconcile: %+v", cr.Status.Main)
+	}
+
+	mutateOnList = false
+	reconcileOnce(t, r)
+	cr = getCR(t, cl)
+	if cr.Status.LastExit != nil {
+		t.Fatalf("unexpected lastExit after creating new run: %+v", cr.Status.LastExit)
+	}
+	if cr.Status.Main.RunToken != 2 || cr.Status.Main.PodName != "gladys-ext-demo-main-2" ||
+		cr.Status.Phase != gladysv1alpha1.PhasePending {
+		t.Fatalf("status for new run token = %+v", cr.Status)
+	}
+	pods := listPods(t, cl)
+	if len(pods) != 1 || pods[0].Name != "gladys-ext-demo-main-2" {
+		t.Fatalf("pods after new run token = %+v", pods)
+	}
+
+	pod2 := getPod(t, cl, "gladys-ext-demo-main-2")
+	pod2.Status.Phase = corev1.PodFailed
+	pod2.Status.ContainerStatuses = []corev1.ContainerStatus{
+		{
+			Name: "main",
+			State: corev1.ContainerState{
+				Terminated: &corev1.ContainerStateTerminated{ExitCode: 7, Reason: "Error"},
+			},
+		},
+	}
+	updatePodStatus(t, cl, pod2)
+	reconcileOnce(t, r)
+	cr = getCR(t, cl)
+	if cr.Status.Phase != gladysv1alpha1.PhaseExited || cr.Status.LastExit == nil ||
+		cr.Status.LastExit.RunToken != 2 || cr.Status.LastExit.ExitCode != 7 {
+		t.Fatalf("status for failed run 2 = %+v", cr.Status)
+	}
+	if cr.Status.Main.RunToken != 2 || cr.Status.Main.PodName != "gladys-ext-demo-main-2" {
+		t.Errorf("main status for failed run 2 = %+v", cr.Status.Main)
 	}
 }
 
