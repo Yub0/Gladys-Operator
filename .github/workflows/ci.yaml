@@ -1,0 +1,86 @@
+name: CI
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+    branches: [main]
+
+permissions:
+  contents: read
+
+jobs:
+  test:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v7.0.1
+
+      - uses: actions/setup-go@v7.1.0
+        with:
+          go-version-file: operator/go.mod
+          cache-dependency-path: operator/go.sum
+
+      - uses: azure/setup-helm@v5.1.0
+        with:
+          version: v3.22.2
+
+      - name: Check gofmt
+        working-directory: operator
+        run: |
+          unformatted="$(gofmt -l .)"
+          if [ -n "$unformatted" ]; then
+            echo "gofmt required for:"
+            echo "$unformatted"
+            exit 1
+          fi
+
+      - name: Go vet
+        working-directory: operator
+        run: go vet ./...
+
+      - name: Go tests
+        working-directory: operator
+        run: go test -count=1 ./...
+
+      - uses: golangci/golangci-lint-action@v10.0.0
+        with:
+          version: v2.16.0
+          working-directory: operator
+          args: --config=../.golangci.yml
+
+  chart:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v7.0.1
+
+      - uses: azure/setup-helm@v5.1.0
+        with:
+          version: v3.22.2
+
+      - name: Helm lint
+        run: helm lint charts/gladys
+
+      - name: Render chart manifests
+        run: |
+          mkdir -p rendered
+          helm template gladys charts/gladys --namespace gladys --include-crds > rendered/gladys.yaml
+
+      - name: Validate rendered Kubernetes manifests
+        run: |
+          curl -fsSL "https://github.com/yannh/kubeconform/releases/download/v0.8.0/kubeconform-linux-amd64.tar.gz" | tar -xz -C /tmp kubeconform
+          # kubernetes-json-schema has no CustomResourceDefinition schema; the CRD is checked below.
+          /tmp/kubeconform -strict -summary -kubernetes-version 1.34.0 -skip CustomResourceDefinition rendered/gladys.yaml
+
+      - name: Validate rendered CRD
+        run: |
+          grep -q '^kind: CustomResourceDefinition$' rendered/gladys.yaml
+          grep -q '^  name: gladysintegrations.gladysassistant.com$' rendered/gladys.yaml
+          grep -q '^  group: gladysassistant.com$' rendered/gladys.yaml
+          grep -q '^    kind: GladysIntegration$' rendered/gladys.yaml
+          grep -q '^    plural: gladysintegrations$' rendered/gladys.yaml
+          grep -q '^    name: v1alpha1$' rendered/gladys.yaml
+          grep -q '^      openAPIV3Schema:$' rendered/gladys.yaml
+          grep -q '^    served: true$' rendered/gladys.yaml
+          grep -q '^    storage: true$' rendered/gladys.yaml
+          grep -q '^    subresources:$' rendered/gladys.yaml
+          grep -q '^      status: {}$' rendered/gladys.yaml

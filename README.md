@@ -1,5 +1,8 @@
 # Gladys Kubernetes Operator
 
+[![CI](https://github.com/Yub0/Gladys-Operator/actions/workflows/ci.yaml/badge.svg)](https://github.com/Yub0/Gladys-Operator/actions/workflows/ci.yaml)
+[![E2E](https://github.com/Yub0/Gladys-Operator/actions/workflows/e2e.yaml/badge.svg)](https://github.com/Yub0/Gladys-Operator/actions/workflows/e2e.yaml)
+
 Kubernetes runtime for Gladys Assistant external integrations: a namespaced Go
 operator reconciling `GladysIntegration` custom resources, and a Helm chart
 deploying Gladys, the operator and the CRD together.
@@ -45,6 +48,10 @@ only; it does not lift the port constraint.
 
 ## Requirements and limits (v1)
 
+The complete v1 limitations — integration capabilities, NetworkPolicy/egress
+SNAT behaviour, storage and lifecycle recovery — are in
+[`docs/limitations.md`](docs/limitations.md). Key points:
+
 - **CNI enforcing NetworkPolicy required.** Without it, the isolation
   NetworkPolicies created by the operator have no effect.
 - **Single-node storage default.** `gladys.persistence.accessMode` defaults to
@@ -58,13 +65,21 @@ only; it does not lift the port constraint.
   1000 with no `fsGroup` on the shared PVC.
 - **v1 integration limits**: main container only (no sub-containers, published
   ports, devices, network discovery, WoL or host network), public registries
-  only, dev install by image labels refused (a manifest is required). See
-  `docs/specs/external-integrations/capabilities/kubernetes-runtime.md` in the
-  Gladys repository.
-- **Operator image**: build the manager from `operator/cmd` (for example
-  `cd operator && go build -o bin/manager ./cmd/main.go`), package it in a
-  container image, publish it and set `operator.image.repository` and
-  `operator.image.tag`. Defaults point at `ghcr.io/yub0/gladys-operator`.
+  only, dev install by image labels refused (a manifest is required). Egress
+  reaches Internet/LAN through node SNAT; broadcast/multicast is unavailable.
+  See [`docs/specs/external-integrations/capabilities/kubernetes-runtime.md`](https://github.com/GladysAssistant/Gladys/blob/master/docs/specs/external-integrations/capabilities/kubernetes-runtime.md)
+  in the Gladys repository.
+- **Operator image**: build it with `operator/Dockerfile` (multi-stage Go build,
+  static distroless non-root image on uid `65532`):
+
+  ```bash
+  docker build -t ghcr.io/yub0/gladys-operator:0.1.0 -f operator/Dockerfile operator
+  ```
+
+  Or build the manager binary directly with
+  `cd operator && go build -o bin/manager ./cmd/main.go`. Publish the image and
+  set `operator.image.repository` and `operator.image.tag`. Defaults point at
+  `ghcr.io/yub0/gladys-operator`.
 
 ## CRD upgrades
 
@@ -87,4 +102,29 @@ helm template gladys ../charts/gladys
 
 The chart tests in `operator/test/chart` run `helm template` and `helm lint`,
 parse the rendered manifests and assert the deployment, RBAC, hook, operator
-wiring and CRD invariants.
+wiring and CRD invariants. CI runs the same checks (plus `golangci-lint`,
+`gofmt`, and kubeconform validation of the rendered chart) in
+`.github/workflows/ci.yaml`.
+
+## End-to-end tests
+
+`test/e2e/run.sh` drives the full kind lifecycle with Calico (NetworkPolicy
+enforcement), a local `registry:2` for the fixture image, the Helm chart, and
+the Gladys REST/WebSocket API:
+
+1. installs the chart, signs up and logs in on the Gladys API;
+2. installs the fixture integration from
+   `test/e2e/fixtures/integration/` pinned by digest and checks the CR, Pod,
+   NetworkPolicies, labels, logs and `RUNNING` status;
+3. stops and starts it, deletes the Pod to check recovery and `/data`
+   persistence, deletes the CR and restarts Gladys to check boot
+   reconciliation, uninstalls through the API, and runs `helm uninstall` to
+   check the pre-delete hook and kept PVC.
+
+Required tools: `docker`, `kind`, `kubectl`, `helm`, `python3`, `curl` and a
+Gladys checkout in `GLADYS_SRC` (used to build the Gladys image from its
+`docker/Dockerfile.buildx`). Override `KIND_CLUSTER_NAME`, `NAMESPACE`,
+`RELEASE`, `GLADYS_IMAGE`, `OPERATOR_IMAGE`, `FIXTURE_IMAGE`, `SERVER_PORT`,
+`HOOK_KUBECTL_IMAGE`, `BUILD_IMAGES` or `KEEP_CLUSTER=1` as needed. The same
+script runs in `.github/workflows/e2e.yaml` on pull requests touching
+`operator/`, `charts/`, `test/` or the workflow, and on `workflow_dispatch`.

@@ -1,0 +1,21 @@
+version: "2"
+
+run:
+  timeout: 5m
+  tests: true
+
+linters:
+  default: standard
+  settings:
+    staticcheck:
+      checks:
+        # Keep the bug-finding checks; drop style checks and framework
+        # deprecation warnings tracked upstream.
+        - all
+        - -SA1019
+        - -ST*
+  exclusions:
+    generated: lax
+    presets:
+      - common-false-positives
+      - legacy
